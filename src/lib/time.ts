@@ -1,4 +1,4 @@
-import { SystemConfig, TaskItem, WorkLogUnlock } from '../types/domain';
+import { EffectiveTaskStatus, SystemConfig, TaskItem, UserProfile, WorkLogUnlock } from '../types/domain';
 
 const VN_TZ = 'Asia/Ho_Chi_Minh';
 
@@ -62,11 +62,91 @@ export function formatTimestamp(ts: unknown): string {
   }).format(date);
 }
 
-export function isTaskOverdue(task: TaskItem): boolean {
+export function isTaskOverdue(task: TaskItem, todayStr?: string): boolean {
   if (!task.dueDate) return false;
-  if (task.status === 'HOAN_THANH' || task.status === 'HUY') return false;
-  const { dateStr } = getVietnamNowParts();
-  return task.dueDate < dateStr;
+  if (
+    task.status === 'HOAN_THANH' ||
+    task.status === 'HUY' ||
+    task.status === 'HUY_CHO_XAC_NHAN'
+  ) {
+    return false;
+  }
+  const today = todayStr || getVietnamNowParts().dateStr;
+  return task.dueDate < today;
+}
+
+export function getEffectiveTaskStatus(
+  task: TaskItem,
+  todayStr?: string
+): EffectiveTaskStatus {
+  if (task.status === 'HOAN_THANH') return 'HOAN_THANH';
+  if (task.status === 'HUY') return 'HUY';
+  if (task.status === 'HUY_CHO_XAC_NHAN') return 'HUY_CHO_XAC_NHAN';
+  if (task.status === 'CHO_XAC_NHAN') return 'CHO_XAC_NHAN';
+  if (task.status === 'TAM_HOAN') return 'TAM_HOAN';
+  if (task.status === 'CHUA_HOAN_THANH') return 'CHUA_HOAN_THANH';
+
+  const today = todayStr || getVietnamNowParts().dateStr;
+  if (task.startDate && today < task.startDate) {
+    return 'CHUA_BAT_DAU';
+  }
+  if (task.dueDate && today > task.dueDate) {
+    return 'QUA_HAN';
+  }
+  return 'DANG_THUC_HIEN';
+}
+
+export function getTaskStatusDetail(
+  task: TaskItem,
+  users: UserProfile[] = [],
+  todayStr?: string
+): string {
+  const today = todayStr || getVietnamNowParts().dateStr;
+  const eff = getEffectiveTaskStatus(task, today);
+  const reviewerName =
+    users.find((u) => u.uid === task.reviewerId)?.fullName || 'người xác nhận';
+
+  switch (eff) {
+    case 'CHUA_BAT_DAU':
+      return `Bắt đầu từ ${formatDisplayDate(task.startDate)}${
+        task.dueDate ? ` · Hạn ${formatDisplayDate(task.dueDate)}` : ''
+      }`;
+    case 'DANG_THUC_HIEN':
+      return `${task.startDate ? formatDisplayDate(task.startDate) : '—'} → ${
+        task.dueDate ? formatDisplayDate(task.dueDate) : 'Không giới hạn'
+      }`;
+    case 'QUA_HAN':
+      return `Đã quá hạn hoàn thành (hạn ${formatDisplayDate(task.dueDate)})`;
+    case 'CHO_XAC_NHAN': {
+      const duePart =
+        task.dueDate && today > task.dueDate
+          ? ` (quá hạn ${formatDisplayDate(task.dueDate)})`
+          : '';
+      return `Đã nộp chờ ${reviewerName} xác nhận${duePart}${
+        task.submissionNote ? ` — "${task.submissionNote}"` : ''
+      }`;
+    }
+    case 'HOAN_THANH':
+      return `Đã xác nhận hoàn thành bởi ${reviewerName}${
+        task.reviewNote ? ` — "${task.reviewNote}"` : ''
+      }`;
+    case 'HUY_CHO_XAC_NHAN':
+      return `Đang chờ ${reviewerName} xác nhận hủy bỏ${
+        task.reviewNote ? ` — Lý do: "${task.reviewNote}"` : ''
+      }`;
+    case 'HUY':
+      return `Đã hủy bỏ (thống kê đến ${formatDisplayDate(
+        getTaskEffectiveEndDate(task)
+      )})${task.reviewNote ? ` — "${task.reviewNote}"` : ''}`;
+    case 'CHUA_HOAN_THANH':
+      return `Yêu cầu làm lại${task.reviewNote ? ` — "${task.reviewNote}"` : ''}${
+        task.dueDate && today > task.dueDate ? ' · Quá hạn' : ''
+      }`;
+    case 'TAM_HOAN':
+      return `Đang tạm hoãn${
+        task.dueDate ? ` · Hạn ${formatDisplayDate(task.dueDate)}` : ''
+      }`;
+  }
 }
 
 export interface WorkLogDateAccess {
@@ -239,6 +319,104 @@ export function getDateRangePresets(): {
   };
 }
 
+export function getTaskEffectiveEndDate(task: TaskItem): string {
+  const createdStr = getDateStrFromTimestamp(task.createdAt);
+  const plannedEnd = task.dueDate || task.startDate || createdStr;
+  if (task.status === 'HUY') {
+    return task.cancelledDate || getDateStrFromTimestamp(task.updatedAt) || plannedEnd;
+  }
+  return plannedEnd;
+}
+
+export interface TaskUserInterval {
+  fromDate: string;
+  toDate: string;
+  isActivePeriod: boolean;
+}
+
+export function getTaskUserAssignmentIntervals(
+  task: TaskItem,
+  userId: string
+): TaskUserInterval[] {
+  const createdStr = getDateStrFromTimestamp(task.createdAt);
+  const taskStart = task.startDate || task.dueDate || createdStr;
+  const taskEnd = getTaskEffectiveEndDate(task);
+
+  if (task.assignmentPeriods && task.assignmentPeriods.length > 0) {
+    const matched = task.assignmentPeriods.filter((p) => p.userId === userId);
+    if (matched.length > 0) {
+      return matched.map((p) => {
+        const from = p.fromDate || taskStart || taskEnd;
+        let to = p.toDate || taskEnd || from;
+        if (task.status === 'HUY' && taskEnd && to > taskEnd) {
+          to = taskEnd;
+        }
+        if (from && to && to < from) {
+          to = from;
+        }
+        return {
+          fromDate: from,
+          toDate: to,
+          isActivePeriod: !p.toDate,
+        };
+      });
+    }
+    if (task.assigneeId !== userId) {
+      return [];
+    }
+  } else if (task.assigneeId !== userId) {
+    return [];
+  }
+
+  if (!taskStart && !taskEnd) return [];
+  const from = taskStart || taskEnd;
+  const to = taskEnd && (!from || taskEnd >= from) ? taskEnd : from;
+  return [{ fromDate: from, toDate: to, isActivePeriod: true }];
+}
+
+export function doesTaskOverlapUserPeriod(
+  task: TaskItem,
+  userId: string,
+  fromDate: string,
+  toDate: string
+): { matched: boolean; hasActivePeriod: boolean; intervals: TaskUserInterval[] } {
+  const rawFrom = fromDate.trim();
+  const rawTo = toDate.trim();
+  const hasBoth = Boolean(rawFrom && rawTo);
+  const from = hasBoth && rawFrom > rawTo ? rawTo : rawFrom;
+  const to = hasBoth && rawFrom > rawTo ? rawFrom : rawTo;
+
+  const intervals = getTaskUserAssignmentIntervals(task, userId);
+  if (intervals.length === 0) {
+    return { matched: false, hasActivePeriod: false, intervals: [] };
+  }
+
+  const overlapping = intervals.filter((iv) => {
+    if (from && iv.toDate < from) return false;
+    if (to && iv.fromDate > to) return false;
+    return true;
+  });
+
+  return {
+    matched: overlapping.length > 0,
+    hasActivePeriod: overlapping.some((iv) => iv.isActivePeriod),
+    intervals: overlapping,
+  };
+}
+
+export function doesTaskCoverUserDay(
+  task: TaskItem,
+  userId: string,
+  dateStr: string
+): TaskUserInterval | null {
+  if (!dateStr) return null;
+  const intervals = getTaskUserAssignmentIntervals(task, userId).filter(
+    (iv) => iv.fromDate <= dateStr && iv.toDate >= dateStr
+  );
+  if (intervals.length === 0) return null;
+  return intervals.find((iv) => iv.isActivePeriod) || intervals[0];
+}
+
 export function filterTasksByDateRange(
   tasks: TaskItem[],
   fromDate: string,
@@ -278,14 +456,173 @@ export function filterTasksByDateRange(
       return true;
     }
 
-    // OVERLAP: task interval [start, end] overlaps [from, to]
+    // OVERLAP: task interval [start, effectiveEnd] overlaps [from, to]
     const createdStr = getDateStrFromTimestamp(task.createdAt);
-    const start = task.startDate || task.dueDate || createdStr;
-    const end = task.dueDate || task.startDate || createdStr;
+    const rawStart = task.startDate || task.dueDate || createdStr;
+    const end = getTaskEffectiveEndDate(task) || rawStart;
+    const start = rawStart && end && end < rawStart ? end : rawStart;
     if (!start && !end) return false;
     if (from && end < from) return false;
     if (to && start > to) return false;
     return true;
   });
 }
+
+// --- Work Calendar (Working Days & Holidays) Helpers ---
+
+// ISO weekday numbers: 1 = Thứ 2 .. 7 = Chủ nhật. Default: Mon-Fri [1,2,3,4,5].
+export const DEFAULT_WORKING_WEEKDAYS: number[] = [1, 2, 3, 4, 5];
+
+export const WEEKDAY_OPTIONS: Array<{
+  isoDay: number;
+  shortLabel: string;
+  label: string;
+}> = [
+  { isoDay: 1, shortLabel: 'T2', label: 'Thứ 2' },
+  { isoDay: 2, shortLabel: 'T3', label: 'Thứ 3' },
+  { isoDay: 3, shortLabel: 'T4', label: 'Thứ 4' },
+  { isoDay: 4, shortLabel: 'T5', label: 'Thứ 5' },
+  { isoDay: 5, shortLabel: 'T6', label: 'Thứ 6' },
+  { isoDay: 6, shortLabel: 'T7', label: 'Thứ 7' },
+  { isoDay: 7, shortLabel: 'CN', label: 'Chủ nhật' },
+];
+
+export function getIsoWeekday(dateStr: string): number {
+  const dt = new Date(`${dateStr}T12:00:00`);
+  if (Number.isNaN(dt.getTime())) return 1;
+  const jsDay = dt.getDay(); // 0 = Sun .. 6 = Sat
+  return jsDay === 0 ? 7 : jsDay;
+}
+
+export function getWeekdayLabelVi(isoWeekday: number, short = false): string {
+  const found = WEEKDAY_OPTIONS.find((w) => w.isoDay === isoWeekday);
+  if (!found) return '';
+  return short ? found.shortLabel : found.label;
+}
+
+export function getNormalizedWorkingWeekdays(config?: SystemConfig | null): number[] {
+  if (!config || config.workingWeekdays === undefined) {
+    return [...DEFAULT_WORKING_WEEKDAYS];
+  }
+  const clean = Array.from(
+    new Set(
+      config.workingWeekdays
+        .map((n) => Number(n))
+        .filter((n) => Number.isInteger(n) && n >= 1 && n <= 7)
+    )
+  ).sort((a, b) => a - b);
+  return clean;
+}
+
+export type WorkCalendarDayType =
+  | 'WORKING_DAY'
+  | 'MAKEUP_WORKDAY'
+  | 'WEEKLY_OFF'
+  | 'HOLIDAY';
+
+export interface WorkCalendarDayInfo {
+  dateStr: string;
+  isoWeekday: number;
+  weekdayLabel: string;
+  shortWeekdayLabel: string;
+  isWorkingDay: boolean;
+  type: WorkCalendarDayType;
+  label: string;
+}
+
+export function evaluateWorkCalendarDay(
+  dateStr: string,
+  config?: SystemConfig | null
+): WorkCalendarDayInfo {
+  const isoWeekday = getIsoWeekday(dateStr);
+  const weekdayLabel = getWeekdayLabelVi(isoWeekday, false);
+  const shortWeekdayLabel = getWeekdayLabelVi(isoWeekday, true);
+  const holidays = new Set(config?.holidays || []);
+  const extraWorking = new Set(config?.extraWorkingDates || []);
+  const workingWeekdays = new Set(getNormalizedWorkingWeekdays(config));
+
+  if (holidays.has(dateStr)) {
+    return {
+      dateStr,
+      isoWeekday,
+      weekdayLabel,
+      shortWeekdayLabel,
+      isWorkingDay: false,
+      type: 'HOLIDAY',
+      label: 'Ngày nghỉ',
+    };
+  }
+
+  if (extraWorking.has(dateStr)) {
+    return {
+      dateStr,
+      isoWeekday,
+      weekdayLabel,
+      shortWeekdayLabel,
+      isWorkingDay: true,
+      type: 'MAKEUP_WORKDAY',
+      label: 'Làm bù',
+    };
+  }
+
+  if (workingWeekdays.has(isoWeekday)) {
+    return {
+      dateStr,
+      isoWeekday,
+      weekdayLabel,
+      shortWeekdayLabel,
+      isWorkingDay: true,
+      type: 'WORKING_DAY',
+      label: 'Ngày làm việc',
+    };
+  }
+
+  return {
+    dateStr,
+    isoWeekday,
+    weekdayLabel,
+    shortWeekdayLabel,
+    isWorkingDay: false,
+    type: 'WEEKLY_OFF',
+    label: 'Nghỉ tuần',
+  };
+}
+
+export function enumerateDateRange(
+  fromDate: string,
+  toDate: string,
+  maxDays = 93
+): string[] {
+  if (!fromDate || !toDate) return [];
+  const start = fromDate <= toDate ? fromDate : toDate;
+  const end = fromDate <= toDate ? toDate : fromDate;
+  const result: string[] = [];
+  let cursor = start;
+  while (cursor <= end && result.length < maxDays) {
+    result.push(cursor);
+    cursor = shiftDateStr(cursor, 1);
+  }
+  return result;
+}
+
+export function buildMonthCalendarGrid(
+  year: number,
+  monthIndex0: number
+): Array<string | null> {
+  const monthDates = getMonthDates(year, monthIndex0);
+  if (monthDates.length === 0) return [];
+  const firstIsoWeekday = getIsoWeekday(monthDates[0]); // 1..7
+  const cells: Array<string | null> = [];
+  for (let i = 1; i < firstIsoWeekday; i++) {
+    cells.push(null);
+  }
+  for (const d of monthDates) {
+    cells.push(d);
+  }
+  while (cells.length % 7 !== 0) {
+    cells.push(null);
+  }
+  return cells;
+}
+
 

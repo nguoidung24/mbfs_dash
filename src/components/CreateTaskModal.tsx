@@ -1,15 +1,18 @@
 import React, { useMemo, useState } from 'react';
-import { X } from 'lucide-react';
+import { PlusCircle, UserPlus, X } from 'lucide-react';
 import {
   PRIORITY_LABELS,
   Project,
-  TaskItem,
   TaskPriority,
   UserProfile,
   WorkGroup,
 } from '../types/domain';
-import { canAssignToOthers, getAssignableUsers } from '../lib/rbac';
-import { createOrUpdateTask } from '../lib/firestoreService';
+import {
+  canAssignToOthers,
+  getAssignableUsers,
+  isUserInGroup,
+} from '../lib/rbac';
+import { createNewTasks } from '../lib/firestoreService';
 import { getVietnamNowParts } from '../lib/time';
 
 interface CreateTaskModalProps {
@@ -20,9 +23,7 @@ interface CreateTaskModalProps {
   groups: WorkGroup[];
   projects: Project[];
   defaultProjectId?: string;
-  editingTask?: TaskItem | null;
   existingTaskCount: number;
-  availableLabels: string[];
   onSaved: (msg: string) => void;
 }
 
@@ -34,45 +35,46 @@ export function CreateTaskModal({
   groups,
   projects,
   defaultProjectId = '',
-  editingTask = null,
   existingTaskCount,
-  availableLabels,
   onSaved,
 }: CreateTaskModalProps) {
   const { dateStr: today } = getVietnamNowParts();
   const canAssign = canAssignToOthers(currentUser, projects);
 
-  const [mode, setMode] = useState<'ASSIGN' | 'SELF'>(
-    editingTask
-      ? editingTask.assigneeId === currentUser.uid && editingTask.creatorId === currentUser.uid
-        ? 'SELF'
-        : 'ASSIGN'
-      : canAssign
-      ? 'ASSIGN'
-      : 'SELF'
-  );
+  const initialGroupId = currentUser.groupId || '';
+  const initialProjectObj = defaultProjectId
+    ? projects.find((p) => p.id === defaultProjectId) || null
+    : null;
+  const initialMode: 'ASSIGN' | 'SELF' = canAssign ? 'ASSIGN' : 'SELF';
 
-  const [title, setTitle] = useState(editingTask?.title || '');
-  const [description, setDescription] = useState(editingTask?.description || '');
-  const [projectId, setProjectId] = useState(editingTask?.projectId ?? defaultProjectId);
-  const [groupId, setGroupId] = useState(
-    editingTask?.groupId || currentUser.groupId || groups[0]?.id || ''
-  );
-  const [assigneeIds, setAssigneeIds] = useState<string[]>(
-    editingTask ? [editingTask.assigneeId] : mode === 'SELF' ? [currentUser.uid] : []
-  );
+  const [mode, setMode] = useState<'ASSIGN' | 'SELF'>(initialMode);
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [projectId, setProjectId] = useState(defaultProjectId);
+  const [groupId, setGroupId] = useState(initialGroupId);
+  const [assigneeIds, setAssigneeIds] = useState<string[]>(() => {
+    if (initialMode === 'SELF') return [currentUser.uid];
+    if (initialGroupId) {
+      return getAssignableUsers(
+        currentUser,
+        users,
+        initialProjectObj,
+        projects,
+        groups,
+        initialGroupId
+      ).map((u) => u.uid);
+    }
+    return [];
+  });
   const [reviewerId, setReviewerId] = useState(
-    editingTask?.reviewerId || (mode === 'SELF' ? currentUser.managerId || currentUser.uid : currentUser.uid)
+    initialMode === 'SELF' ? currentUser.managerId || currentUser.uid : currentUser.uid
   );
-  const [priority, setPriority] = useState<TaskPriority>(editingTask?.priority || 'TRUNG_BINH');
-  const [startDate, setStartDate] = useState(editingTask?.startDate || today);
-  const [dueDate, setDueDate] = useState(editingTask?.dueDate || today);
-  const [estimatedHours, setEstimatedHours] = useState(
-    String(editingTask?.estimatedHours ?? 4)
-  );
-  const [selectedLabels, setSelectedLabels] = useState<string[]>(editingTask?.labels || []);
+  const [priority, setPriority] = useState<TaskPriority>('TRUNG_BINH');
+  const [startDate, setStartDate] = useState(today);
+  const [dueDate, setDueDate] = useState(today);
+  const [estimatedHours, setEstimatedHours] = useState('4');
   const [attachmentInput, setAttachmentInput] = useState('');
-  const [attachments, setAttachments] = useState<string[]>(editingTask?.attachments || []);
+  const [attachments, setAttachments] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -81,10 +83,22 @@ export function CreateTaskModal({
     [projectId, projects]
   );
 
-  const assignableUsers = useMemo(
-    () => getAssignableUsers(currentUser, users, selectedProject, projects, groups),
-    [currentUser, users, selectedProject, projects, groups]
+  const selectedGroup = useMemo(
+    () => (groupId ? groups.find((g) => g.id === groupId) || null : null),
+    [groupId, groups]
   );
+
+  const assignableUsers = useMemo(
+    () => getAssignableUsers(currentUser, users, selectedProject, projects, groups, groupId),
+    [currentUser, users, selectedProject, projects, groups, groupId]
+  );
+
+  const visibleGroupOptions = useMemo(() => {
+    if (mode === 'SELF') {
+      return groups.filter((g) => isUserInGroup(currentUser, g.id, groups));
+    }
+    return groups;
+  }, [mode, groups, currentUser]);
 
   const potentialReviewers = useMemo(
     () =>
@@ -103,26 +117,55 @@ export function CreateTaskModal({
 
   if (!isOpen) return null;
 
-  function toggleAssignee(uid: string) {
-    if (editingTask) {
-      setAssigneeIds([uid]);
+  const isAssigneeListLocked = Boolean(groupId);
+
+  function handleProjectChange(nextProjectId: string) {
+    setProjectId(nextProjectId);
+    const nextProject = nextProjectId ? projects.find((p) => p.id === nextProjectId) || null : null;
+    const nextAssignable = getAssignableUsers(
+      currentUser,
+      users,
+      nextProject,
+      projects,
+      groups,
+      groupId
+    );
+    if (mode === 'ASSIGN' && groupId) {
+      setAssigneeIds(nextAssignable.map((u) => u.uid));
       return;
     }
+    const allowedSet = new Set(nextAssignable.map((u) => u.uid));
+    setAssigneeIds((prev) => prev.filter((id) => allowedSet.has(id)));
+  }
+
+  function handleGroupChange(nextGroupId: string) {
+    setGroupId(nextGroupId);
+    const nextAssignable = getAssignableUsers(
+      currentUser,
+      users,
+      selectedProject,
+      projects,
+      groups,
+      nextGroupId
+    );
+    if (mode === 'SELF') return;
+    if (nextGroupId) {
+      setAssigneeIds(nextAssignable.map((u) => u.uid));
+    } else {
+      setAssigneeIds([]);
+    }
+  }
+
+  function toggleAssignee(uid: string) {
+    if (isAssigneeListLocked) return;
     setAssigneeIds((prev) =>
       prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid]
     );
   }
 
-  function toggleLabel(lbl: string) {
-    setSelectedLabels((prev) =>
-      prev.includes(lbl) ? prev.filter((l) => l !== lbl) : [...prev, lbl].slice(0, 10)
-    );
-  }
-
   function addAttachment() {
     const val = attachmentInput.trim();
-    if (!val) return;
-    if (attachments.length >= 10) return;
+    if (!val || attachments.length >= 10) return;
     setAttachments((prev) => [...prev, val]);
     setAttachmentInput('');
   }
@@ -142,10 +185,22 @@ export function CreateTaskModal({
       return;
     }
 
+    if (groupId) {
+      const hasOutsider = finalAssignees.some((uid) => {
+        const u = users.find((usr) => usr.uid === uid);
+        return !isUserInGroup(u, groupId, groups);
+      });
+      if (hasOutsider) {
+        setError(
+          'Công việc đã phân cho nhóm phụ trách chỉ được giao cho nhân sự thuộc nhóm đó.'
+        );
+        return;
+      }
+    }
+
     setSaving(true);
     try {
-      await createOrUpdateTask({
-        existingTask: editingTask || undefined,
+      const result = await createNewTasks({
         input: {
           title,
           description,
@@ -160,24 +215,19 @@ export function CreateTaskModal({
           startDate,
           dueDate,
           estimatedHours: Number(estimatedHours) || 0,
-          labels: selectedLabels,
+          labels: [],
           attachments,
         },
         actor: currentUser,
         projects,
+        groups,
         allUsers: users,
         existingTaskCount,
       });
-      onSaved(
-        editingTask
-          ? 'Đã cập nhật thông tin công việc.'
-          : finalAssignees.length > 1
-          ? `Đã giao việc và tự tách thành ${finalAssignees.length} việc con độc lập.`
-          : 'Đã tạo công việc mới.'
-      );
+      onSaved(result.message);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Không thể lưu công việc.');
+      setError(err instanceof Error ? err.message : 'Không thể tạo công việc.');
     } finally {
       setSaving(false);
     }
@@ -189,12 +239,10 @@ export function CreateTaskModal({
         <div className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-slate-200">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              {editingTask ? `Chỉnh sửa công việc ${editingTask.code}` : 'Tạo công việc mới'}
+              Tạo / Giao việc mới
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              {editingTask
-                ? 'Cập nhật nội dung, thời hạn và phân công thực hiện'
-                : 'Giao việc cho cấp dưới hoặc tự tạo công việc cho bản thân'}
+              Khởi tạo công việc mới để giao cho nhân sự phụ trách hoặc tự tạo việc cá nhân
             </p>
           </div>
           <button
@@ -207,42 +255,50 @@ export function CreateTaskModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="overflow-y-auto px-6 py-5 space-y-5">
-          {!editingTask && (
-            <div className="inline-flex p-1 bg-slate-100 rounded-lg gap-1">
-              {canAssign && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('ASSIGN');
-                    setReviewerId(currentUser.uid);
-                  }}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                    mode === 'ASSIGN'
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Giao việc cho cấp dưới
-                </button>
-              )}
+        <form onSubmit={handleSubmit} className="overflow-y-auto px-4 sm:px-6 py-5 space-y-5">
+          <div className="inline-flex p-1 bg-slate-100 rounded-lg gap-1">
+            {canAssign && (
               <button
                 type="button"
                 onClick={() => {
-                  setMode('SELF');
-                  setAssigneeIds([currentUser.uid]);
-                  setReviewerId(currentUser.managerId || currentUser.uid);
+                  setMode('ASSIGN');
+                  setReviewerId(currentUser.uid);
+                  if (groupId) {
+                    setAssigneeIds(assignableUsers.map((u) => u.uid));
+                  } else {
+                    setAssigneeIds([]);
+                  }
                 }}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                  mode === 'SELF'
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  mode === 'ASSIGN'
                     ? 'bg-white text-slate-900 shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Tự tạo việc của tôi
+                <UserPlus className="w-3.5 h-3.5" />
+                Giao việc mới cho nhân sự
               </button>
-            </div>
-          )}
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setMode('SELF');
+                setAssigneeIds([currentUser.uid]);
+                setReviewerId(currentUser.managerId || currentUser.uid);
+                if (groupId && !isUserInGroup(currentUser, groupId, groups)) {
+                  setGroupId(currentUser.groupId || '');
+                }
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                mode === 'SELF'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <PlusCircle className="w-3.5 h-3.5" />
+              Tự tạo việc mới của tôi
+            </button>
+          </div>
 
           {error && (
             <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
@@ -272,7 +328,7 @@ export function CreateTaskModal({
               </label>
               <select
                 value={projectId}
-                onChange={(e) => setProjectId(e.target.value)}
+                onChange={(e) => handleProjectChange(e.target.value)}
                 className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-700"
               >
                 <option value="">Việc thường xuyên / ngoài dự án</option>
@@ -286,15 +342,15 @@ export function CreateTaskModal({
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Nhóm phụ trách
+                Phụ trách công việc
               </label>
               <select
                 value={groupId}
-                onChange={(e) => setGroupId(e.target.value)}
+                onChange={(e) => handleGroupChange(e.target.value)}
                 className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-700"
               >
-                <option value="">Chưa phân nhóm</option>
-                {groups.map((g) => (
+                <option value="">Không phân nhóm</option>
+                {visibleGroupOptions.map((g) => (
                   <option key={g.id} value={g.id}>
                     {g.name}
                   </option>
@@ -304,40 +360,63 @@ export function CreateTaskModal({
           </div>
 
           {mode === 'ASSIGN' ? (
-            <div>
-              <div className="flex items-center justify-between mb-1.5">
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="block text-xs font-medium text-slate-700">
                   Người thực hiện <span className="text-red-600">*</span>
+                  {selectedGroup ? (
+                    <span className="ml-1.5 font-normal text-slate-500">
+                      — Mặc định toàn bộ nhóm {selectedGroup.name} ({assignableUsers.length} người, không cho sửa)
+                    </span>
+                  ) : (
+                    <span className="ml-1.5 font-normal text-slate-500">
+                      — Không phân nhóm (chọn một hoặc nhiều người)
+                    </span>
+                  )}
                 </label>
-                {!editingTask && assigneeIds.length > 1 && (
-                  <span className="text-xs text-blue-700 font-medium">
+                {assigneeIds.length > 1 && (
+                  <span className="text-xs text-blue-700 font-medium tabular-nums">
                     Hệ thống sẽ tự tách thành {assigneeIds.length} việc con độc lập
                   </span>
                 )}
               </div>
-              <div className="max-h-36 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
-                {assignableUsers.map((u) => {
-                  const checked = assigneeIds.includes(u.uid);
-                  return (
-                    <label
-                      key={u.uid}
-                      className="flex items-center justify-between px-3 py-2 text-sm hover:bg-slate-50 cursor-pointer"
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <input
-                          type={editingTask ? 'radio' : 'checkbox'}
-                          checked={checked}
-                          onChange={() => toggleAssignee(u.uid)}
-                          className="rounded border-slate-300 text-blue-700 focus:ring-blue-700"
-                        />
-                        <span className="text-slate-900 font-medium">{u.fullName}</span>
-                        <span className="text-xs text-slate-500">
-                          {u.employeeCode} · {u.title || 'Chuyên viên'}
-                        </span>
-                      </div>
-                    </label>
-                  );
-                })}
+
+              <div className="max-h-44 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+                {assignableUsers.length === 0 ? (
+                  <div className="px-3 py-4 text-xs text-slate-500 text-center">
+                    {selectedGroup
+                      ? `Nhóm "${selectedGroup.name}" hiện chưa có nhân sự phù hợp để thực hiện công việc này.`
+                      : 'Không có nhân sự phù hợp để phân công.'}
+                  </div>
+                ) : (
+                  assignableUsers.map((u) => {
+                    const checked = assigneeIds.includes(u.uid);
+                    return (
+                      <label
+                        key={u.uid}
+                        className={`flex items-center justify-between px-3 py-2 text-sm ${
+                          isAssigneeListLocked
+                            ? 'bg-slate-50/80 cursor-not-allowed'
+                            : 'hover:bg-slate-50 cursor-pointer'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={isAssigneeListLocked}
+                            onChange={() => toggleAssignee(u.uid)}
+                            className="rounded border-slate-300 text-blue-700 focus:ring-blue-700 disabled:opacity-70 disabled:cursor-not-allowed"
+                          />
+                          <span className="text-slate-900 font-medium">{u.fullName}</span>
+                          <span className="text-xs text-slate-500">
+                            {u.employeeCode} · {u.title || 'Chuyên viên'}
+                          </span>
+                        </div>
+                      </label>
+                    );
+                  })
+                )}
               </div>
             </div>
           ) : (
@@ -445,31 +524,6 @@ export function CreateTaskModal({
 
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              Nhãn nghiệp vụ
-            </label>
-            <div className="flex flex-wrap gap-1.5">
-              {availableLabels.map((lbl) => {
-                const active = selectedLabels.includes(lbl);
-                return (
-                  <button
-                    key={lbl}
-                    type="button"
-                    onClick={() => toggleLabel(lbl)}
-                    className={`px-2.5 py-1 text-xs rounded-md border transition-colors ${
-                      active
-                        ? 'bg-blue-50 border-blue-700 text-blue-800 font-medium'
-                        : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                    }`}
-                  >
-                    {lbl}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">
               Tài liệu / Đường dẫn đính kèm (tối đa 10)
             </label>
             <div className="flex gap-2">
@@ -520,9 +574,15 @@ export function CreateTaskModal({
             <button
               type="submit"
               disabled={saving}
-              className="px-4 py-2 text-sm font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-50"
+              className="px-4 py-2 text-sm font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap"
             >
-              {saving ? 'Đang lưu...' : editingTask ? 'Lưu thay đổi' : 'Xác nhận tạo việc'}
+              {saving
+                ? 'Đang tạo...'
+                : mode === 'SELF'
+                ? 'Tạo việc của tôi'
+                : assigneeIds.length > 1
+                ? `Giao việc (${assigneeIds.length} nhân sự)`
+                : 'Xác nhận giao việc'}
             </button>
           </div>
         </form>

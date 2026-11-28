@@ -1,11 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { AlertCircle, Lock, Search } from 'lucide-react';
 import {
+  EFFECTIVE_TASK_STATUS_LABELS,
+  EffectiveTaskStatus,
   KANBAN_COLUMNS,
   Project,
-  TASK_STATUS_LABELS,
   TaskItem,
-  TaskStatus,
   UserProfile,
 } from '../types/domain';
 import { reviewTaskDecision, updateTaskProgressOrSubmit } from '../lib/firestoreService';
@@ -13,6 +13,8 @@ import { canReviewTask } from '../lib/rbac';
 import {
   filterTasksByDateRange,
   formatDisplayDate,
+  getEffectiveTaskStatus,
+  getTaskStatusDetail,
   isTaskOverdue,
   TaskDateFilterMode,
 } from '../lib/time';
@@ -28,6 +30,15 @@ interface KanbanBoardProps {
   onNotify: (msg: string) => void;
 }
 
+const MANUAL_KANBAN_TARGETS: EffectiveTaskStatus[] = [
+  'DANG_THUC_HIEN',
+  'CHO_XAC_NHAN',
+  'CHUA_HOAN_THANH',
+  'HOAN_THANH',
+  'HUY_CHO_XAC_NHAN',
+  'TAM_HOAN',
+];
+
 export function KanbanBoard({
   tasks,
   users,
@@ -37,13 +48,13 @@ export function KanbanBoard({
   onNotify,
 }: KanbanBoardProps) {
   const [draggingId, setDraggingId] = useState<string | null>(null);
-  const [dragOverCol, setDragOverCol] = useState<TaskStatus | null>(null);
+  const [dragOverCol, setDragOverCol] = useState<EffectiveTaskStatus | null>(null);
   const [errorBanner, setErrorBanner] = useState('');
 
-  // Modal prompt when dragging into CHO_XAC_NHAN or CHUA_HOAN_THANH
+  // Modal prompt when dragging into CHO_XAC_NHAN, CHUA_HOAN_THANH, or HUY_CHO_XAC_NHAN
   const [pendingTransition, setPendingTransition] = useState<{
     task: TaskItem;
-    targetStatus: TaskStatus;
+    targetStatus: 'CHO_XAC_NHAN' | 'CHUA_HOAN_THANH' | 'HUY_CHO_XAC_NHAN';
   } | null>(null);
   const [transitionNote, setTransitionNote] = useState('');
   const [search, setSearch] = useState('');
@@ -64,13 +75,21 @@ export function KanbanBoard({
     });
   }, [tasks, search, assigneeId, fromDate, toDate, dateMode]);
 
-  async function attemptMove(task: TaskItem, targetStatus: TaskStatus) {
+  async function attemptMove(task: TaskItem, targetStatus: EffectiveTaskStatus) {
     setErrorBanner('');
-    if (task.status === targetStatus) return;
+    const currentEffective = getEffectiveTaskStatus(task);
+    if (currentEffective === targetStatus) return;
 
     if (task.isLocked) {
       setErrorBanner(
         `Công việc ${task.code} đã hoàn thành và bị khóa. Chỉ cấp trên mới có thể mở lại từ màn hình chi tiết.`
+      );
+      return;
+    }
+
+    if (targetStatus === 'CHUA_BAT_DAU' || targetStatus === 'QUA_HAN') {
+      setErrorBanner(
+        `Trạng thái "${EFFECTIVE_TASK_STATUS_LABELS[targetStatus]}" được hệ thống tự động tính theo ngày bắt đầu và hạn hoàn thành. Để xử lý công việc, hãy chuyển sang "Đang thực hiện" hoặc cập nhật thời hạn.`
       );
       return;
     }
@@ -81,7 +100,7 @@ export function KanbanBoard({
     if (targetStatus === 'HOAN_THANH') {
       if (!isReviewer) {
         setErrorBanner(
-          'Chuyên viên không được tự chuyển công việc sang "Đã hoàn thành". Vui lòng chuyển sang "Chờ xác nhận" để nộp kết quả.'
+          'Chuyên viên không được tự chuyển công việc sang "Hoàn thành". Vui lòng chuyển sang "Đã nộp - Chờ xác nhận" để nộp kết quả.'
         );
         return;
       }
@@ -114,47 +133,75 @@ export function KanbanBoard({
       return;
     }
 
-    // MOI / DANG_THUC_HIEN / TAM_HOAN
+    if (targetStatus === 'HUY_CHO_XAC_NHAN') {
+      if (!isAssignee && !isReviewer) {
+        setErrorBanner('Bạn không có quyền đề nghị hủy bỏ công việc này.');
+        return;
+      }
+      setPendingTransition({ task, targetStatus });
+      setTransitionNote('');
+      return;
+    }
+
+    // DANG_THUC_HIEN / TAM_HOAN
     if (!isAssignee && !isReviewer) {
       setErrorBanner('Bạn không có quyền thay đổi trạng thái công việc này.');
       return;
     }
 
+    if (targetStatus !== 'DANG_THUC_HIEN' && targetStatus !== 'TAM_HOAN') return;
+
     await updateTaskProgressOrSubmit({
       task,
       actor: currentUser,
-      nextStatus: targetStatus as 'MOI' | 'DANG_THUC_HIEN' | 'TAM_HOAN',
+      nextStatus: targetStatus,
     });
-    onNotify(`Đã chuyển ${task.code} sang "${TASK_STATUS_LABELS[targetStatus]}".`);
+    onNotify(`Đã chuyển ${task.code} sang "${EFFECTIVE_TASK_STATUS_LABELS[targetStatus]}".`);
   }
 
   async function submitTransitionPrompt(e: React.FormEvent) {
     e.preventDefault();
     if (!pendingTransition) return;
     const { task, targetStatus } = pendingTransition;
-    if (targetStatus === 'CHUA_HOAN_THANH') {
-      if (transitionNote.trim().length < 3) {
-        setErrorBanner('Bắt buộc nhập lý do chưa hoàn thành (tối thiểu 3 ký tự).');
-        return;
+    try {
+      if (targetStatus === 'CHUA_HOAN_THANH') {
+        if (transitionNote.trim().length < 3) {
+          setErrorBanner('Bắt buộc nhập lý do chưa hoàn thành (tối thiểu 3 ký tự).');
+          return;
+        }
+        await reviewTaskDecision({
+          task,
+          actor: currentUser,
+          decision: 'REJECT',
+          note: transitionNote.trim(),
+        });
+        onNotify(`Đã trả lại ${task.code} (Chưa hoàn thành).`);
+      } else if (targetStatus === 'HUY_CHO_XAC_NHAN') {
+        if (transitionNote.trim().length < 3) {
+          setErrorBanner('Bắt buộc nhập lý do đề nghị hủy bỏ (tối thiểu 3 ký tự).');
+          return;
+        }
+        await updateTaskProgressOrSubmit({
+          task,
+          actor: currentUser,
+          nextStatus: 'HUY_CHO_XAC_NHAN',
+          cancelNote: transitionNote.trim(),
+        });
+        onNotify(`Đã gửi đề nghị hủy bỏ ${task.code} (Huỷ bỏ - Chờ xác nhận).`);
+      } else if (targetStatus === 'CHO_XAC_NHAN') {
+        await updateTaskProgressOrSubmit({
+          task,
+          actor: currentUser,
+          nextStatus: 'CHO_XAC_NHAN',
+          submissionNote: transitionNote.trim() || 'Đã hoàn thành và nộp kết quả',
+        });
+        onNotify(`Đã nộp kết quả ${task.code} chờ xác nhận.`);
       }
-      await reviewTaskDecision({
-        task,
-        actor: currentUser,
-        decision: 'REJECT',
-        note: transitionNote.trim(),
-      });
-      onNotify(`Đã trả lại ${task.code} (Chưa hoàn thành).`);
-    } else if (targetStatus === 'CHO_XAC_NHAN') {
-      await updateTaskProgressOrSubmit({
-        task,
-        actor: currentUser,
-        nextStatus: 'CHO_XAC_NHAN',
-        submissionNote: transitionNote.trim() || 'Đã hoàn thành và nộp kết quả',
-      });
-      onNotify(`Đã nộp kết quả ${task.code} chờ xác nhận.`);
+      setPendingTransition(null);
+      setTransitionNote('');
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Không thể chuyển trạng thái.');
     }
-    setPendingTransition(null);
-    setTransitionNote('');
   }
 
   return (
@@ -227,7 +274,9 @@ export function KanbanBoard({
 
       <div className="flex gap-3 sm:gap-4 overflow-x-auto snap-x snap-mandatory pb-4 items-start -mx-3 px-3 sm:mx-0 sm:px-0">
         {KANBAN_COLUMNS.map((colStatus) => {
-          const colTasks = filteredTasks.filter((t) => t.status === colStatus);
+          const colTasks = filteredTasks.filter(
+            (t) => getEffectiveTaskStatus(t) === colStatus
+          );
           const isDragOver = dragOverCol === colStatus;
 
           return (
@@ -254,7 +303,7 @@ export function KanbanBoard({
             >
               <div className="flex items-center justify-between px-3.5 py-3 border-b border-slate-200/80">
                 <span className="text-xs font-semibold text-slate-800">
-                  {TASK_STATUS_LABELS[colStatus]}
+                  {EFFECTIVE_TASK_STATUS_LABELS[colStatus]}
                 </span>
                 <span className="text-xs font-mono text-slate-500 tabular-nums">
                   {colTasks.length}
@@ -268,6 +317,8 @@ export function KanbanBoard({
                     ? projects.find((p) => p.id === task.projectId)
                     : null;
                   const overdue = isTaskOverdue(task);
+                  const effectiveStatus = getEffectiveTaskStatus(task);
+                  const statusDetail = getTaskStatusDetail(task, users);
 
                   return (
                     <div
@@ -304,6 +355,10 @@ export function KanbanBoard({
                         {project ? project.name : 'Việc thường xuyên'}
                       </div>
 
+                      <div className="text-[11px] text-slate-600 line-clamp-2 leading-snug">
+                        {statusDetail}
+                      </div>
+
                       <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
                         <PriorityLabel priority={task.priority} />
                         <span className="text-slate-600 truncate max-w-[130px]">
@@ -329,13 +384,21 @@ export function KanbanBoard({
                         >
                           <select
                             aria-label={`Chuyển trạng thái ${task.code}`}
-                            value={task.status}
-                            onChange={(e) => attemptMove(task, e.target.value as TaskStatus)}
+                            value={effectiveStatus}
+                            onChange={(e) =>
+                              attemptMove(task, e.target.value as EffectiveTaskStatus)
+                            }
                             className="w-full min-h-[40px] px-2.5 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg"
                           >
-                            {KANBAN_COLUMNS.map((st) => (
+                            {(effectiveStatus === 'CHUA_BAT_DAU' ||
+                              effectiveStatus === 'QUA_HAN') && (
+                              <option value={effectiveStatus} disabled>
+                                Hiện tại: {EFFECTIVE_TASK_STATUS_LABELS[effectiveStatus]}
+                              </option>
+                            )}
+                            {MANUAL_KANBAN_TARGETS.map((st) => (
                               <option key={st} value={st}>
-                                Chuyển: {TASK_STATUS_LABELS[st]}
+                                Chuyển: {EFFECTIVE_TASK_STATUS_LABELS[st]}
                               </option>
                             ))}
                           </select>
@@ -350,24 +413,31 @@ export function KanbanBoard({
         })}
       </div>
 
-      {/* Modal prompt for note when dropping to CHO_XAC_NHAN or CHUA_HOAN_THANH */}
+      {/* Modal prompt for note when dropping to CHO_XAC_NHAN, CHUA_HOAN_THANH, or HUY_CHO_XAC_NHAN */}
       {pendingTransition && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
           <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-5 space-y-4">
             <h3 className="text-sm font-semibold text-slate-900">
               {pendingTransition.targetStatus === 'CHO_XAC_NHAN'
                 ? `Nộp kết quả công việc ${pendingTransition.task.code}`
+                : pendingTransition.targetStatus === 'HUY_CHO_XAC_NHAN'
+                ? `Đề nghị hủy bỏ công việc ${pendingTransition.task.code}`
                 : `Trả lại công việc ${pendingTransition.task.code} (Chưa hoàn thành)`}
             </h3>
             <form onSubmit={submitTransitionPrompt} className="space-y-3">
               <textarea
                 rows={3}
-                required={pendingTransition.targetStatus === 'CHUA_HOAN_THANH'}
+                required={
+                  pendingTransition.targetStatus === 'CHUA_HOAN_THANH' ||
+                  pendingTransition.targetStatus === 'HUY_CHO_XAC_NHAN'
+                }
                 value={transitionNote}
                 onChange={(e) => setTransitionNote(e.target.value)}
                 placeholder={
                   pendingTransition.targetStatus === 'CHO_XAC_NHAN'
                     ? 'Nhập tóm tắt kết quả thực hiện...'
+                    : pendingTransition.targetStatus === 'HUY_CHO_XAC_NHAN'
+                    ? 'Bắt buộc nhập lý do đề nghị hủy bỏ để người xác nhận duyệt...'
                     : 'Bắt buộc nhập lý do chưa hoàn thành...'
                 }
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-blue-700"

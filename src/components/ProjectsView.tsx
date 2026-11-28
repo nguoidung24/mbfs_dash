@@ -1,13 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowLeft, Edit3, FolderKanban, Plus, Trash2, UserPlus, Users, X } from 'lucide-react';
 import {
+  EFFECTIVE_TASK_STATUS_LABELS,
+  EffectiveTaskStatus,
   PROJECT_STATUS_LABELS,
   Project,
   ProjectStatus,
   SystemAuditLog,
-  TASK_STATUS_LABELS,
   TaskItem,
-  TaskStatus,
   UserProfile,
   WorkGroup,
 } from '../types/domain';
@@ -23,7 +23,12 @@ import {
   canManageProjectMembers,
   getUserScopeTier,
 } from '../lib/rbac';
-import { formatDisplayDate, formatTimestamp, getVietnamNowParts } from '../lib/time';
+import {
+  formatDisplayDate,
+  formatTimestamp,
+  getEffectiveTaskStatus,
+  getVietnamNowParts,
+} from '../lib/time';
 import { KanbanBoard } from './KanbanBoard';
 import { ProjectStatusLabel } from './StatusText';
 import { TaskListView } from './TaskListView';
@@ -35,7 +40,6 @@ interface ProjectsViewProps {
   users: UserProfile[];
   groups: WorkGroup[];
   auditLogs: SystemAuditLog[];
-  availableLabels: string[];
   onSelectTask: (task: TaskItem) => void;
   onCreateTaskInProject: (projectId: string) => void;
   onNotify: (msg: string) => void;
@@ -48,7 +52,6 @@ export function ProjectsView({
   users,
   groups,
   auditLogs,
-  availableLabels,
   onSelectTask,
   onCreateTaskInProject,
   onNotify,
@@ -76,7 +79,6 @@ export function ProjectsView({
   const [status, setStatus] = useState<ProjectStatus>('CHUAN_BI');
   const [pmId, setPmId] = useState(currentUser.uid);
   const [memberIds, setMemberIds] = useState<string[]>([currentUser.uid]);
-  const [labels, setLabels] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -100,7 +102,6 @@ export function ProjectsView({
     setStatus('CHUAN_BI');
     setPmId(currentUser.uid);
     setMemberIds([currentUser.uid]);
-    setLabels([]);
     setError('');
     setModalOpen(true);
   }
@@ -115,7 +116,6 @@ export function ProjectsView({
     setStatus(prj.status);
     setPmId(prj.pmId);
     setMemberIds(Array.from(new Set([prj.pmId, ...prj.memberIds].filter(Boolean))));
-    setLabels(prj.labels || []);
     setError('');
     setModalOpen(true);
   }
@@ -140,7 +140,7 @@ export function ProjectsView({
           status,
           pmId,
           memberIds,
-          labels,
+          labels: editingProject?.labels || [],
         },
         actor: currentUser,
         allUsers: users,
@@ -339,33 +339,6 @@ export function ProjectsView({
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Nhãn dự án</label>
-              <div className="flex flex-wrap gap-1.5">
-                {availableLabels.map((lbl) => {
-                  const active = labels.includes(lbl);
-                  return (
-                    <button
-                      key={lbl}
-                      type="button"
-                      onClick={() =>
-                        setLabels((prev) =>
-                          prev.includes(lbl) ? prev.filter((l) => l !== lbl) : [...prev, lbl]
-                        )
-                      }
-                      className={`px-2.5 py-1 text-xs rounded-md border ${
-                        active
-                          ? 'bg-blue-50 border-blue-700 text-blue-800 font-medium'
-                          : 'bg-white border-slate-200 text-slate-600'
-                      }`}
-                    >
-                      {lbl}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
             <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
               <button
                 type="button"
@@ -399,10 +372,12 @@ export function ProjectsView({
       (a) => a.targetId === selectedProject.id || projectTasks.some((t) => t.id === a.targetId)
     );
 
-    const statusCounts = (Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).map((st) => ({
+    const statusCounts = (
+      Object.keys(EFFECTIVE_TASK_STATUS_LABELS) as EffectiveTaskStatus[]
+    ).map((st) => ({
       status: st,
-      label: TASK_STATUS_LABELS[st],
-      count: projectTasks.filter((t) => t.status === st).length,
+      label: EFFECTIVE_TASK_STATUS_LABELS[st],
+      count: projectTasks.filter((t) => getEffectiveTaskStatus(t) === st).length,
     }));
 
     return (
@@ -448,7 +423,7 @@ export function ProjectsView({
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
-              Thêm công việc
+              Tạo / Giao việc
             </button>
           </div>
         </div>
@@ -512,7 +487,7 @@ export function ProjectsView({
               )}
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
               {statusCounts.map((sc) => (
                 <div key={sc.status} className="bg-white border border-slate-200 rounded-xl p-3.5">
                   <div className="text-xs text-slate-500 truncate">{sc.label}</div>

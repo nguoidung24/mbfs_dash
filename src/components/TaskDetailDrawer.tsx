@@ -34,7 +34,12 @@ import {
   updateTaskProgressOrSubmit,
 } from '../lib/firestoreService';
 import { canCancelTask, canEditTaskMetadata, canReviewTask, isLeadershipUser } from '../lib/rbac';
-import { formatDisplayDate, formatTimestamp, isTaskOverdue } from '../lib/time';
+import {
+  formatDisplayDate,
+  formatTimestamp,
+  getTaskEffectiveEndDate,
+  getTaskStatusDetail,
+} from '../lib/time';
 import { PriorityLabel, TaskStatusLabel } from './StatusText';
 
 interface TaskDetailDrawerProps {
@@ -72,8 +77,12 @@ export function TaskDetailDrawer({
 
   const [submitNote, setSubmitNote] = useState('');
   const [showSubmitBox, setShowSubmitBox] = useState(false);
+  const [showCancelRequestBox, setShowCancelRequestBox] = useState(false);
+  const [cancelRequestNote, setCancelRequestNote] = useState('');
 
-  const [reviewAction, setReviewAction] = useState<'REJECT' | 'REOPEN' | null>(null);
+  const [reviewAction, setReviewAction] = useState<'REJECT' | 'REOPEN' | 'REJECT_CANCEL' | null>(
+    null
+  );
   const [reviewNote, setReviewNote] = useState('');
   const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -82,6 +91,8 @@ export function TaskDetailDrawer({
     if (!task) return;
     setActionError('');
     setShowSubmitBox(false);
+    setShowCancelRequestBox(false);
+    setCancelRequestNote('');
     setReviewAction(null);
     setReviewNote('');
     setSubmitNote('');
@@ -141,7 +152,7 @@ export function TaskDetailDrawer({
     ? allTasks.find((t) => t.id === task.parentTaskId) || null
     : null;
 
-  const overdue = isTaskOverdue(task);
+  const statusDetail = getTaskStatusDetail(task, users);
   const isAssignee = task.assigneeId === currentUser.uid;
   const canReview = canReviewTask(currentUser, task, projects, groups);
   const canEdit = canEditTaskMetadata(currentUser, task, projects, groups);
@@ -227,6 +238,8 @@ export function TaskDetailDrawer({
       onNotify(
         reviewAction === 'REJECT'
           ? 'Đã trả lại công việc (Chưa hoàn thành).'
+          : reviewAction === 'REJECT_CANCEL'
+          ? 'Đã từ chối đề nghị hủy và tiếp tục thực hiện.'
           : 'Đã mở lại công việc.'
       );
     } catch (err) {
@@ -236,17 +249,45 @@ export function TaskDetailDrawer({
     }
   }
 
+  async function handleRequestCancel(e: React.FormEvent) {
+    e.preventDefault();
+    if (!task) return;
+    if (cancelRequestNote.trim().length < 3) {
+      setActionError('Vui lòng nhập lý do đề nghị hủy bỏ (tối thiểu 3 ký tự).');
+      return;
+    }
+    setBusy(true);
+    setActionError('');
+    try {
+      await updateTaskProgressOrSubmit({
+        task,
+        actor: currentUser,
+        nextStatus: 'HUY_CHO_XAC_NHAN',
+        cancelNote: cancelRequestNote.trim(),
+      });
+      setShowCancelRequestBox(false);
+      setCancelRequestNote('');
+      onNotify('Đã gửi đề nghị hủy bỏ (Huỷ bỏ - Chờ xác nhận).');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Không thể gửi đề nghị hủy.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleCancelTask() {
     if (!task) return;
     setBusy(true);
+    setActionError('');
     try {
+      const wasPendingCancel = task.status === 'HUY_CHO_XAC_NHAN';
       await reviewTaskDecision({
         task,
         actor: currentUser,
         decision: 'CANCEL',
-        note: 'Hủy công việc theo yêu cầu quản lý',
+        note: wasPendingCancel ? task.reviewNote : 'Hủy công việc theo yêu cầu quản lý',
       });
-      onNotify('Đã hủy công việc.');
+      onNotify(wasPendingCancel ? 'Đã xác nhận hủy bỏ công việc.' : 'Đã hủy công việc.');
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Không thể hủy công việc.');
     } finally {
@@ -294,7 +335,7 @@ export function TaskDetailDrawer({
                 className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50"
               >
                 <Edit3 className="w-3.5 h-3.5" />
-                Sửa
+                Sửa việc
               </button>
             )}
             <button
@@ -325,9 +366,17 @@ export function TaskDetailDrawer({
               {task.title}
             </h2>
             <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
-              <TaskStatusLabel status={task.status} isOverdue={overdue} />
+              <TaskStatusLabel task={task} />
               <span className="text-slate-300" aria-hidden="true">·</span>
               <PriorityLabel priority={task.priority} />
+              {task.status === 'HUY' && (
+                <>
+                  <span className="text-slate-300" aria-hidden="true">·</span>
+                  <span className="text-slate-600 tabular-nums">
+                    Tính thống kê đến {formatDisplayDate(getTaskEffectiveEndDate(task))}
+                  </span>
+                </>
+              )}
               {task.isLocked && (
                 <>
                   <span className="text-slate-300" aria-hidden="true">·</span>
@@ -338,10 +387,31 @@ export function TaskDetailDrawer({
                 </>
               )}
             </div>
+            <p className="text-xs text-slate-600 leading-relaxed">{statusDetail}</p>
           </div>
 
           {/* Two-Layer Status & Actions */}
           <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-4">
+            <div className="pb-3 border-b border-slate-200 flex flex-wrap items-start justify-between gap-2 text-xs">
+              <div className="space-y-1">
+                <div className="text-slate-500">Trạng thái hiện tại & chi tiết</div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <TaskStatusLabel task={task} />
+                  <span className="text-slate-600">· {statusDetail}</span>
+                </div>
+              </div>
+            </div>
+
+            {task.status === 'HUY_CHO_XAC_NHAN' && (
+              <div className="p-3 rounded-lg bg-orange-50 border border-orange-200 text-xs text-orange-900 space-y-1">
+                <div className="font-semibold">Đang chờ xác nhận hủy bỏ</div>
+                <p>
+                  Công việc đang chờ {reviewer?.fullName || 'người xác nhận'} phê duyệt hủy bỏ hoặc từ chối để tiếp tục thực hiện.
+                  {task.reviewNote ? ` Lý do: "${task.reviewNote}"` : ''}
+                </p>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div>
                 <div className="text-slate-500">Bước 1 · Trạng thái nộp kết quả</div>
@@ -355,7 +425,11 @@ export function TaskDetailDrawer({
               <div>
                 <div className="text-slate-500">Bước 2 · Kết quả xác nhận</div>
                 <div className="font-semibold text-slate-900 mt-0.5">
-                  {REVIEW_RESULT_LABELS[task.reviewResult]}
+                  {task.status === 'HUY_CHO_XAC_NHAN'
+                    ? 'Huỷ bỏ - Chờ xác nhận'
+                    : task.status === 'HUY'
+                    ? 'Huỷ bỏ'
+                    : REVIEW_RESULT_LABELS[task.reviewResult]}
                 </div>
                 {task.reviewNote && (
                   <p className="text-slate-600 mt-1 leading-relaxed">{task.reviewNote}</p>
@@ -371,51 +445,88 @@ export function TaskDetailDrawer({
 
             {/* Action Buttons */}
             <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200">
-              {!task.isLocked && isAssignee && (task.status === 'MOI' || task.status === 'CHUA_HOAN_THANH' || task.status === 'TAM_HOAN') && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleStartWork}
-                  className="min-h-[38px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium text-blue-700 bg-white border border-blue-200 rounded-lg hover:bg-blue-50 whitespace-nowrap"
-                >
-                  Bắt đầu thực hiện
-                </button>
-              )}
+              {!task.isLocked &&
+                isAssignee &&
+                (task.status === 'MOI' ||
+                  task.status === 'CHUA_HOAN_THANH' ||
+                  task.status === 'TAM_HOAN') && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleStartWork}
+                    className="min-h-[38px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium text-blue-700 bg-white border border-blue-200 rounded-lg hover:bg-blue-50 whitespace-nowrap"
+                  >
+                    Bắt đầu thực hiện
+                  </button>
+                )}
 
-              {!task.isLocked && isAssignee && task.status !== 'CHO_XAC_NHAN' && task.status !== 'HUY' && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => setShowSubmitBox((v) => !v)}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 whitespace-nowrap"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  Nộp kết quả
-                </button>
-              )}
+              {!task.isLocked &&
+                isAssignee &&
+                task.status !== 'CHO_XAC_NHAN' &&
+                task.status !== 'HUY' &&
+                task.status !== 'HUY_CHO_XAC_NHAN' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setShowCancelRequestBox(false);
+                      setShowSubmitBox((v) => !v);
+                    }}
+                    className="inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 whitespace-nowrap"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    Nộp kết quả
+                  </button>
+                )}
 
-              {!task.isLocked && canReview && task.status !== 'HUY' && (
+              {!task.isLocked && canReview && task.status === 'HUY_CHO_XAC_NHAN' && (
                 <>
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={handleApprove}
-                    className="inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 whitespace-nowrap"
+                    onClick={handleCancelTask}
+                    className="inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium text-white bg-red-700 rounded-lg hover:bg-red-800 whitespace-nowrap"
                   >
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    Xác nhận hoàn thành
+                    <XCircle className="w-3.5 h-3.5" />
+                    Xác nhận hủy bỏ
                   </button>
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => setReviewAction('REJECT')}
-                    className="inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 whitespace-nowrap"
+                    onClick={() => setReviewAction('REJECT_CANCEL')}
+                    className="inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
                   >
-                    <XCircle className="w-3.5 h-3.5" />
-                    Trả lại (Chưa hoàn thành)
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Từ chối hủy (Tiếp tục)
                   </button>
                 </>
               )}
+
+              {!task.isLocked &&
+                canReview &&
+                task.status !== 'HUY' &&
+                task.status !== 'HUY_CHO_XAC_NHAN' && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={handleApprove}
+                      className="inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 whitespace-nowrap"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      Xác nhận hoàn thành
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setReviewAction('REJECT')}
+                      className="inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 whitespace-nowrap"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      Trả lại (Chưa hoàn thành)
+                    </button>
+                  </>
+                )}
 
               {canReopen && (
                 <button
@@ -429,16 +540,37 @@ export function TaskDetailDrawer({
                 </button>
               )}
 
-              {!task.isLocked && canCancel && task.status !== 'HUY' && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleCancelTask}
-                  className="min-h-[38px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium text-slate-600 hover:text-red-700 whitespace-nowrap ml-auto"
-                >
-                  Hủy công việc
-                </button>
-              )}
+              {!task.isLocked &&
+                isAssignee &&
+                !canCancel &&
+                task.status !== 'HUY' &&
+                task.status !== 'HUY_CHO_XAC_NHAN' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setShowSubmitBox(false);
+                      setShowCancelRequestBox((v) => !v);
+                    }}
+                    className="min-h-[38px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium text-orange-700 bg-white border border-orange-200 rounded-lg hover:bg-orange-50 whitespace-nowrap ml-auto"
+                  >
+                    Đề nghị hủy bỏ
+                  </button>
+                )}
+
+              {!task.isLocked &&
+                canCancel &&
+                task.status !== 'HUY' &&
+                task.status !== 'HUY_CHO_XAC_NHAN' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleCancelTask}
+                    className="min-h-[38px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium text-slate-600 hover:text-red-700 whitespace-nowrap ml-auto"
+                  >
+                    Hủy công việc
+                  </button>
+                )}
             </div>
 
             {showSubmitBox && (
@@ -472,11 +604,48 @@ export function TaskDetailDrawer({
               </form>
             )}
 
+            {showCancelRequestBox && (
+              <form onSubmit={handleRequestCancel} className="pt-3 border-t border-slate-200 space-y-2.5">
+                <label className="block text-xs font-medium text-slate-700">
+                  Lý do đề nghị hủy bỏ công việc (bắt buộc):
+                </label>
+                <textarea
+                  rows={2}
+                  required
+                  value={cancelRequestNote}
+                  onChange={(e) => setCancelRequestNote(e.target.value)}
+                  placeholder="Nêu rõ lý do cần hủy bỏ để người xác nhận xem xét..."
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-orange-600"
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCancelRequestBox(false);
+                      setCancelRequestNote('');
+                    }}
+                    className="px-3 py-1.5 text-xs text-slate-600 hover:text-slate-900"
+                  >
+                    Đóng
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="px-3 py-1.5 text-xs font-medium text-white bg-orange-700 rounded-lg hover:bg-orange-800"
+                  >
+                    Gửi đề nghị hủy bỏ
+                  </button>
+                </div>
+              </form>
+            )}
+
             {reviewAction && (
               <form onSubmit={handleConfirmReviewNote} className="pt-3 border-t border-slate-200 space-y-2.5">
                 <label className="block text-xs font-medium text-slate-700">
                   {reviewAction === 'REJECT'
                     ? 'Lý do chưa hoàn thành / yêu cầu chỉnh sửa (bắt buộc):'
+                    : reviewAction === 'REJECT_CANCEL'
+                    ? 'Lý do từ chối hủy và yêu cầu tiếp tục thực hiện (bắt buộc):'
                     : 'Lý do mở lại công việc đã khóa (bắt buộc):'}
                 </label>
                 <textarea
@@ -503,7 +672,11 @@ export function TaskDetailDrawer({
                     disabled={busy}
                     className="px-3 py-1.5 text-xs font-medium text-white bg-red-700 rounded-lg hover:bg-red-800"
                   >
-                    {reviewAction === 'REJECT' ? 'Trả lại để làm tiếp' : 'Xác nhận mở lại'}
+                    {reviewAction === 'REJECT'
+                      ? 'Trả lại để làm tiếp'
+                      : reviewAction === 'REJECT_CANCEL'
+                      ? 'Xác nhận từ chối hủy'
+                      : 'Xác nhận mở lại'}
                   </button>
                 </div>
               </form>
@@ -579,9 +752,31 @@ export function TaskDetailDrawer({
                 </div>
               </div>
 
-              {task.labels && task.labels.length > 0 && (
-                <div className="text-xs text-slate-500">
-                  Nhãn: <span className="text-slate-800 font-medium">{task.labels.join(' · ')}</span>
+              {task.assignmentPeriods && task.assignmentPeriods.length > 1 && (
+                <div className="space-y-1.5">
+                  <h3 className="text-xs font-semibold text-slate-700">
+                    Lịch sử phụ trách công việc ({task.assignmentPeriods.length} giai đoạn)
+                  </h3>
+                  <div className="border border-slate-200 rounded-lg divide-y divide-slate-100">
+                    {task.assignmentPeriods.map((period, idx) => {
+                      const u = users.find((x) => x.uid === period.userId);
+                      const isCurrent = !period.toDate;
+                      return (
+                        <div
+                          key={`${period.userId}-${period.fromDate}-${idx}`}
+                          className="flex items-center justify-between px-3 py-2 text-xs"
+                        >
+                          <span className="font-medium text-slate-900">
+                            {u?.fullName || period.userId}
+                          </span>
+                          <span className="text-slate-600 tabular-nums">
+                            {formatDisplayDate(period.fromDate)} →{' '}
+                            {isCurrent ? 'Hiện tại' : formatDisplayDate(period.toDate)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
 
@@ -613,7 +808,7 @@ export function TaskDetailDrawer({
                             <span className="font-mono text-blue-700 mr-2">{ct.code}</span>
                             <span className="font-medium text-slate-900">{u?.fullName}</span>
                           </div>
-                          <TaskStatusLabel status={ct.status} isOverdue={isTaskOverdue(ct)} />
+                          <TaskStatusLabel task={ct} />
                         </button>
                       );
                     })}

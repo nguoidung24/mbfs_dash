@@ -1,18 +1,20 @@
 import { useMemo, useState } from 'react';
 import { Search, SlidersHorizontal } from 'lucide-react';
 import {
+  EFFECTIVE_TASK_STATUS_LABELS,
+  EffectiveTaskStatus,
   PRIORITY_LABELS,
   Project,
-  TASK_STATUS_LABELS,
   TaskItem,
   TaskPriority,
-  TaskStatus,
   UserProfile,
   WorkGroup,
 } from '../types/domain';
 import {
   filterTasksByDateRange,
   formatDisplayDate,
+  getEffectiveTaskStatus,
+  getTaskStatusDetail,
   isTaskOverdue,
   TaskDateFilterMode,
 } from '../lib/time';
@@ -79,7 +81,7 @@ export function TaskListView({
       if (projectId !== 'ALL' && projectId !== 'REGULAR' && t.projectId !== projectId) return false;
       if (!hideGroupFilter && groupId !== 'ALL' && t.groupId !== groupId) return false;
       if (!hideAssigneeFilter && assigneeId !== 'ALL' && t.assigneeId !== assigneeId) return false;
-      if (status !== 'ALL' && t.status !== status) return false;
+      if (status !== 'ALL' && getEffectiveTaskStatus(t) !== status) return false;
       if (priority !== 'ALL' && t.priority !== priority) return false;
       if (onlyOverdue && !isTaskOverdue(t)) return false;
       return true;
@@ -196,9 +198,9 @@ export function TaskListView({
               }`}
             >
               <option value="ALL">Tất cả trạng thái</option>
-              {(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).map((st) => (
+              {(Object.keys(EFFECTIVE_TASK_STATUS_LABELS) as EffectiveTaskStatus[]).map((st) => (
                 <option key={st} value={st}>
-                  {TASK_STATUS_LABELS[st]}
+                  {EFFECTIVE_TASK_STATUS_LABELS[st]}
                 </option>
               ))}
             </select>
@@ -273,7 +275,7 @@ export function TaskListView({
               onClick={onCreateTask}
               className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800"
             >
-              Tạo công việc mới
+              Tạo / Giao việc mới
             </button>
           </div>
         ) : (
@@ -303,11 +305,15 @@ export function TaskListView({
                         <span className="text-slate-300" aria-hidden="true">·</span>
                         <PriorityLabel priority={task.priority} />
                       </div>
-                      <TaskStatusLabel status={task.status} isOverdue={overdue} />
+                      <TaskStatusLabel task={task} />
                     </div>
 
                     <div className="text-sm font-medium text-slate-900 leading-snug line-clamp-2">
                       {task.title}
+                    </div>
+
+                    <div className="text-[11px] text-slate-600 line-clamp-1">
+                      {getTaskStatusDetail(task, users)}
                     </div>
 
                     <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
@@ -376,8 +382,11 @@ export function TaskListView({
                         <td className="py-2.5 px-4">
                           <PriorityLabel priority={task.priority} />
                         </td>
-                        <td className="py-2.5 px-4">
-                          <TaskStatusLabel status={task.status} isOverdue={overdue} />
+                        <td className="py-2.5 px-4 max-w-[260px]">
+                          <TaskStatusLabel task={task} />
+                          <div className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">
+                            {getTaskStatusDetail(task, users)}
+                          </div>
                         </td>
                         <td
                           className={`py-2.5 px-4 text-right text-xs tabular-nums whitespace-nowrap ${

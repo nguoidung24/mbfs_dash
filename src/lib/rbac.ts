@@ -56,8 +56,18 @@ export function canManageUsers(user: UserProfile | null | undefined): boolean {
   return isAdminUser(user);
 }
 
+export function canManageGroups(user: UserProfile | null | undefined): boolean {
+  if (!user || !user.isActive) return false;
+  return isAdminUser(user) || hasRole(user, 'TRUONG_PHONG');
+}
+
 export function canViewAdminSection(user: UserProfile | null | undefined): boolean {
   return isLeadershipUser(user);
+}
+
+export function canConfigureWorkCalendar(user: UserProfile | null | undefined): boolean {
+  if (!user || !user.isActive) return false;
+  return isAdminUser(user) || hasRole(user, 'TRUONG_PHONG');
 }
 
 export function canCreateProject(user: UserProfile | null | undefined): boolean {
@@ -166,6 +176,17 @@ export function getScopedUsers(
   return activeUsers.filter((u) => allowedIds.has(u.uid));
 }
 
+export function isUserInGroup(
+  user: UserProfile | null | undefined,
+  groupId: string,
+  groups: WorkGroup[] = []
+): boolean {
+  if (!groupId) return true;
+  if (!user) return false;
+  if (user.groupId === groupId) return true;
+  return groups.some((g) => g.id === groupId && g.leaderId === user.uid);
+}
+
 /**
  * Principle: Cannot assign upwards.
  * - Admin / Trưởng phòng: assign to any active user.
@@ -173,62 +194,71 @@ export function getScopedUsers(
  * - Quản lý dự án: assign to members of projects they manage (p.pmId === actor.uid).
  * - Trưởng nhóm: assign to members of their group.
  * - Chuyên viên: cannot assign to others (only self-create).
+ * - When selectedGroupId is specified, strictly restricts assignable users to members of that group.
  */
 export function getAssignableUsers(
   actor: UserProfile,
   allUsers: UserProfile[],
   selectedProject?: Project | null,
   projects: Project[] = [],
-  groups: WorkGroup[] = []
+  groups: WorkGroup[] = [],
+  selectedGroupId?: string
 ): UserProfile[] {
   const activeUsers = allUsers.filter((u) => u.isActive);
+  let candidates: UserProfile[] = [];
+
   if (isAdminUser(actor) || hasRole(actor, 'TRUONG_PHONG')) {
-    return activeUsers;
-  }
-  if (hasRole(actor, 'PHO_PHONG')) {
-    return activeUsers.filter(
+    candidates = activeUsers;
+  } else if (hasRole(actor, 'PHO_PHONG')) {
+    candidates = activeUsers.filter(
       (u) => !u.roles.includes('TRUONG_PHONG') && !u.roles.includes('ADMIN')
     );
-  }
+  } else {
+    const allowedSet = new Map<string, UserProfile>();
+    allowedSet.set(actor.uid, actor);
 
-  const allowedSet = new Map<string, UserProfile>();
-  allowedSet.set(actor.uid, actor);
+    const isHigherRank = (u: UserProfile) =>
+      u.roles.includes('ADMIN') ||
+      u.roles.includes('TRUONG_PHONG') ||
+      u.roles.includes('PHO_PHONG');
 
-  const isHigherRank = (u: UserProfile) =>
-    u.roles.includes('ADMIN') ||
-    u.roles.includes('TRUONG_PHONG') ||
-    u.roles.includes('PHO_PHONG');
-
-  if (selectedProject) {
-    if (selectedProject.pmId === actor.uid) {
+    if (selectedProject) {
+      if (selectedProject.pmId === actor.uid) {
+        for (const u of activeUsers) {
+          if (selectedProject.memberIds.includes(u.uid) && !isHigherRank(u)) {
+            allowedSet.set(u.uid, u);
+          }
+        }
+      }
+    } else if (hasRole(actor, 'QUAN_LY_DU_AN')) {
+      const managedMemberIds = new Set<string>();
+      for (const p of getManagedProjects(actor, projects)) {
+        for (const m of p.memberIds) managedMemberIds.add(m);
+      }
       for (const u of activeUsers) {
-        if (selectedProject.memberIds.includes(u.uid) && !isHigherRank(u)) {
+        if (managedMemberIds.has(u.uid) && !isHigherRank(u)) {
           allowedSet.set(u.uid, u);
         }
       }
     }
-  } else if (hasRole(actor, 'QUAN_LY_DU_AN')) {
-    const managedMemberIds = new Set<string>();
-    for (const p of getManagedProjects(actor, projects)) {
-      for (const m of p.memberIds) managedMemberIds.add(m);
-    }
-    for (const u of activeUsers) {
-      if (managedMemberIds.has(u.uid) && !isHigherRank(u)) {
-        allowedSet.set(u.uid, u);
+
+    if (hasRole(actor, 'TRUONG_NHOM')) {
+      const managedGroupIds = getManagedGroupIds(actor, groups);
+      for (const u of activeUsers) {
+        if (u.groupId && managedGroupIds.has(u.groupId) && !isHigherRank(u)) {
+          allowedSet.set(u.uid, u);
+        }
       }
     }
+
+    candidates = Array.from(allowedSet.values());
   }
 
-  if (hasRole(actor, 'TRUONG_NHOM')) {
-    const managedGroupIds = getManagedGroupIds(actor, groups);
-    for (const u of activeUsers) {
-      if (u.groupId && managedGroupIds.has(u.groupId) && !isHigherRank(u)) {
-        allowedSet.set(u.uid, u);
-      }
-    }
+  if (selectedGroupId) {
+    return candidates.filter((u) => isUserInGroup(u, selectedGroupId, groups));
   }
 
-  return Array.from(allowedSet.values());
+  return candidates;
 }
 
 export function canAssignToOthers(actor: UserProfile | null | undefined, projects: Project[]): boolean {
@@ -278,7 +308,7 @@ export function canCancelTask(
   if (!actor || !actor.isActive) return false;
   if (task.isLocked) return false;
   if (isLeadershipUser(actor)) return true;
-  if (task.creatorId === actor.uid && task.assigneeId !== actor.uid) return true;
+  if (task.creatorId === actor.uid) return true;
   return canReviewTask(actor, task, projects, groups);
 }
 
@@ -292,13 +322,14 @@ export function getVisibleTasks(
   if (isLeadershipUser(actor)) return tasks;
 
   const tier = getUserScopeTier(actor);
+  const isTaskParticipantHistory = (t: TaskItem) =>
+    t.creatorId === actor.uid ||
+    t.assigneeId === actor.uid ||
+    t.reviewerId === actor.uid ||
+    Boolean(t.assignmentPeriods?.some((p) => p.userId === actor.uid));
+
   if (tier === 'STAFF') {
-    return tasks.filter(
-      (t) =>
-        t.creatorId === actor.uid ||
-        t.assigneeId === actor.uid ||
-        t.reviewerId === actor.uid
-    );
+    return tasks.filter(isTaskParticipantHistory);
   }
 
   // SCOPE_MANAGER (QUAN_LY_DU_AN / TRUONG_NHOM): strictly own tasks + projects they manage (PM) + groups they lead
@@ -308,11 +339,7 @@ export function getVisibleTasks(
   const managedGroupIds = getManagedGroupIds(actor, groups);
 
   return tasks.filter((t) => {
-    if (
-      t.creatorId === actor.uid ||
-      t.assigneeId === actor.uid ||
-      t.reviewerId === actor.uid
-    ) {
+    if (isTaskParticipantHistory(t)) {
       return true;
     }
     if (t.projectId && managedProjectIds.has(t.projectId)) {
@@ -384,8 +411,14 @@ export function buildParticipantIds(params: {
   groupId: string;
   project?: Project | null;
   allUsers: UserProfile[];
+  extraIds?: string[];
 }): string[] {
-  const ids = new Set<string>([params.creatorId, params.assigneeId, params.reviewerId]);
+  const ids = new Set<string>([
+    params.creatorId,
+    params.assigneeId,
+    params.reviewerId,
+    ...(params.extraIds || []),
+  ]);
 
   for (const u of params.allUsers) {
     if (
@@ -404,5 +437,5 @@ export function buildParticipantIds(params: {
     ids.add(params.project.pmId);
   }
 
-  return Array.from(ids).slice(0, 50);
+  return Array.from(ids).filter(Boolean).slice(0, 50);
 }

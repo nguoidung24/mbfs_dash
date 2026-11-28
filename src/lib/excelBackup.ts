@@ -56,7 +56,7 @@ import {
   normalizeUsername,
   runBatchOps,
 } from './firestoreService';
-import { dateStrToNum, getVietnamNowParts } from './time';
+import { dateStrToNum, DEFAULT_WORKING_WEEKDAYS, getVietnamNowParts } from './time';
 
 const VALID_ROLES: RoleCode[] = [
   'ADMIN',
@@ -84,6 +84,7 @@ const VALID_TASK_STATUSES: TaskStatus[] = [
   'CHUA_HOAN_THANH',
   'HOAN_THANH',
   'TAM_HOAN',
+  'HUY_CHO_XAC_NHAN',
   'HUY',
 ];
 
@@ -236,6 +237,7 @@ export async function exportDatabaseToExcel(actor: UserProfile): Promise<void> {
       priority: t.priority,
       startDate: t.startDate || '',
       dueDate: t.dueDate || '',
+      cancelledDate: t.cancelledDate || '',
       estimatedHours: t.estimatedHours ?? 0,
       labels: (t.labels || []).join(', '),
       attachments: (t.attachments || []).join(', '),
@@ -335,7 +337,9 @@ export async function exportDatabaseToExcel(actor: UserProfile): Promise<void> {
             reminderMinute: cfgData.reminderMinute,
             timezone: cfgData.timezone || 'Asia/Ho_Chi_Minh',
             defaultLabels: (cfgData.defaultLabels || []).join(', '),
+            workingWeekdays: (cfgData.workingWeekdays ?? DEFAULT_WORKING_WEEKDAYS).join(', '),
             holidays: (cfgData.holidays || []).join(', '),
+            extraWorkingDates: (cfgData.extraWorkingDates || []).join(', '),
           },
         ]
       : [];
@@ -465,7 +469,9 @@ export async function exportDatabaseToExcel(actor: UserProfile): Promise<void> {
       'reminderMinute',
       'timezone',
       'defaultLabels',
+      'workingWeekdays',
       'holidays',
+      'extraWorkingDates',
     ]);
     appendSheet('NhatKyHeThong', auditRows, [
       'id',
@@ -952,6 +958,7 @@ export async function importDatabaseFromExcel(
       : 'TRUNG_BINH';
     const startDate = str(row.startDate, 20);
     const dueDate = str(row.dueDate, 20);
+    const cancelledDate = str(row.cancelledDate, 20);
     const estimatedHours = Math.min(10000, Math.max(0, Number(row.estimatedHours) || 0));
     const labels = splitList(row.labels).slice(0, 10);
     const attachments = splitList(row.attachments).slice(0, 10);
@@ -992,6 +999,7 @@ export async function importDatabaseFromExcel(
           priority,
           startDate,
           dueDate,
+          ...(cancelledDate ? { cancelledDate } : {}),
           estimatedHours,
           labels,
           attachments,
@@ -1021,6 +1029,7 @@ export async function importDatabaseFromExcel(
           priority,
           startDate,
           dueDate,
+          ...(cancelledDate ? { cancelledDate } : {}),
           estimatedHours,
           labels,
           attachments,
@@ -1251,6 +1260,13 @@ export async function importDatabaseFromExcel(
   const cfgRows = readSheet('CauHinh');
   if (cfgRows.length > 0) {
     const c = cfgRows[0];
+    const parsedWeekdays = splitList(c.workingWeekdays)
+      .map((v) => Number(v))
+      .filter((n) => Number.isInteger(n) && n >= 1 && n <= 7);
+    const workingWeekdays =
+      parsedWeekdays.length > 0
+        ? Array.from(new Set(parsedWeekdays)).sort((a, b) => a - b)
+        : [...DEFAULT_WORKING_WEEKDAYS];
     const cfgOps: Array<(b: WriteBatch) => void> = [
       (b) =>
         b.set(doc(db, 'systemConfigs', cfgId), {
@@ -1260,7 +1276,9 @@ export async function importDatabaseFromExcel(
           reminderMinute: Math.min(59, Math.max(0, Number(c.reminderMinute) || 30)),
           timezone: str(c.timezone, 40) || 'Asia/Ho_Chi_Minh',
           defaultLabels: splitList(c.defaultLabels).slice(0, 30),
-          holidays: splitList(c.holidays).slice(0, 50),
+          workingWeekdays,
+          holidays: splitList(c.holidays).slice(0, 120),
+          extraWorkingDates: splitList(c.extraWorkingDates).slice(0, 120),
           departmentId: spaceId,
           updatedBy: actor.uid,
           updatedAt: serverTimestamp(),

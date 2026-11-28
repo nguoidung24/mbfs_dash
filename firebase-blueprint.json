@@ -127,18 +127,20 @@
         "priority": { "type": "string", "enum": ["THAP", "TRUNG_BINH", "CAO", "KHAN_CAP"] },
         "startDate": { "type": "string", "maxLength": 20 },
         "dueDate": { "type": "string", "maxLength": 20 },
+        "cancelledDate": { "type": "string", "maxLength": 20 },
         "estimatedHours": { "type": "number" },
         "labels": { "type": "array" },
         "attachments": { "type": "array" },
         "status": {
           "type": "string",
-          "enum": ["MOI", "DANG_THUC_HIEN", "CHO_XAC_NHAN", "CHUA_HOAN_THANH", "HOAN_THANH", "TAM_HOAN", "HUY"]
+          "enum": ["MOI", "DANG_THUC_HIEN", "CHO_XAC_NHAN", "CHUA_HOAN_THANH", "HOAN_THANH", "TAM_HOAN", "HUY_CHO_XAC_NHAN", "HUY"]
         },
         "submissionStatus": { "type": "string", "enum": ["CHUA_NOP", "DA_NOP"] },
         "submissionNote": { "type": "string", "maxLength": 1000 },
         "reviewResult": { "type": "string", "enum": ["CHO_XAC_NHAN", "DA_HOAN_THANH", "CHUA_HOAN_THANH"] },
         "reviewNote": { "type": "string", "maxLength": 1000 },
         "isLocked": { "type": "boolean" },
+        "assignmentPeriods": { "type": "array" },
         "participantIds": { "type": "array" },
         "departmentId": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -232,7 +234,7 @@
     },
     "SystemConfig": {
       "title": "SystemConfig",
-      "description": "Cấu hình phòng ban: giờ khóa ngày, giờ nhắc nhở, nhãn mặc định",
+      "description": "Cấu hình phòng ban: giờ khóa ngày, giờ nhắc nhở, nhãn mặc định, ngày làm việc & ngày nghỉ",
       "type": "object",
       "properties": {
         "lockHour": { "type": "number" },
@@ -241,7 +243,9 @@
         "reminderMinute": { "type": "number" },
         "timezone": { "type": "string", "maxLength": 40 },
         "defaultLabels": { "type": "array" },
+        "workingWeekdays": { "type": "array" },
         "holidays": { "type": "array" },
+        "extraWorkingDates": { "type": "array" },
         "departmentId": { "type": "string", "maxLength": 64 },
         "updatedBy": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }

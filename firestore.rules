@@ -88,6 +88,22 @@ service cloud.firestore {
     }
 
     // Firebase Auth UID -> internal UserProfile binding check
+    function boundUserIdInSpace(spaceId) {
+      let bPath = /databases/$(database)/documents/authBindings/$(request.auth.uid);
+      let bData = exists(bPath) ? get(bPath).data : {};
+      return (bData.get('departmentId', '') == spaceId && bData.get('isActive', false) == true)
+        ? bData.get('userId', '')
+        : '';
+    }
+
+    function activeUserRolesInSpace(uid, spaceId) {
+      let uPath = /databases/$(database)/documents/users/$(uid);
+      let uData = exists(uPath) ? get(uPath).data : {};
+      return (uData.get('isActive', false) == true && uData.get('departmentId', '') == spaceId)
+        ? uData.get('roles', [])
+        : [];
+    }
+
     function hasAuthBinding() {
       return isSignedIn() && exists(/databases/$(database)/documents/authBindings/$(request.auth.uid));
     }
@@ -97,16 +113,14 @@ service cloud.firestore {
     }
 
     function isBoundUserInSpace(spaceId) {
-      return hasAuthBinding() &&
-        authBinding().data.departmentId == spaceId &&
-        authBinding().data.isActive == true &&
-        isActiveUserInSpace(authBinding().data.userId, spaceId);
+      let uid = isSignedIn() ? boundUserIdInSpace(spaceId) : '';
+      return isValidId(uid) && isActiveUserInSpace(uid, spaceId);
     }
 
     function isBoundSelf(userId) {
-      return hasAuthBinding() &&
-        authBinding().data.userId == userId &&
-        authBinding().data.isActive == true;
+      let bPath = /databases/$(database)/documents/authBindings/$(request.auth.uid);
+      let bData = (isSignedIn() && exists(bPath)) ? get(bPath).data : {};
+      return bData.get('userId', '') == userId && bData.get('isActive', false) == true;
     }
 
     function isSpaceMember(spaceId) {
@@ -114,17 +128,26 @@ service cloud.firestore {
     }
 
     function isSpaceAdmin(spaceId) {
-      return isSpaceSuperAdmin(spaceId) || (isBoundUserInSpace(spaceId) && isAdminUser(authBinding().data.userId));
+      let uid = isSignedIn() ? boundUserIdInSpace(spaceId) : '';
+      return isSpaceSuperAdmin(spaceId) || (
+        isValidId(uid) &&
+        ('ADMIN' in activeUserRolesInSpace(uid, spaceId))
+      );
     }
 
     function isSpaceLeadership(spaceId) {
-      return isSpaceSuperAdmin(spaceId) || (isBoundUserInSpace(spaceId) && isLeadershipUser(authBinding().data.userId));
+      let uid = isSignedIn() ? boundUserIdInSpace(spaceId) : '';
+      return isSpaceSuperAdmin(spaceId) || (
+        isValidId(uid) &&
+        activeUserRolesInSpace(uid, spaceId).hasAny(['ADMIN', 'TRUONG_PHONG', 'PHO_PHONG'])
+      );
     }
 
     function isSpaceDepartmentHeadOrAdmin(spaceId) {
+      let uid = isSignedIn() ? boundUserIdInSpace(spaceId) : '';
       return isSpaceSuperAdmin(spaceId) || (
-        isBoundUserInSpace(spaceId) &&
-        (isAdminUser(authBinding().data.userId) || userHasRole(authBinding().data.userId, 'TRUONG_PHONG'))
+        isValidId(uid) &&
+        activeUserRolesInSpace(uid, spaceId).hasAny(['ADMIN', 'TRUONG_PHONG'])
       );
     }
 
@@ -183,7 +206,7 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'authUid', 'encryptedAccount', 'mustChangePassword', 'roles', 'isActive', 'departmentId', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly(['uid', 'authUid', 'encryptedAccount', 'mustChangePassword', 'roles', 'groupId', 'managerId', 'isActive', 'departmentId', 'createdAt', 'updatedAt']) &&
         isValidId(data.uid) &&
-        isValidId(data.authUid) &&
+        data.authUid is string && data.authUid.size() <= 128 && (data.authUid == '' || isValidId(data.authUid)) &&
         data.encryptedAccount is string && data.encryptedAccount.size() >= 24 && data.encryptedAccount.size() <= 4096 && data.encryptedAccount.matches('^aes256gcm\\$.*') &&
         data.mustChangePassword is bool &&
         isValidRolesList(data.roles) &&
@@ -254,9 +277,9 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'code', 'title', 'description', 'projectId', 'groupId',
           'creatorId', 'assigneeId', 'reviewerId', 'parentTaskId', 'priority',
-          'startDate', 'dueDate', 'estimatedHours', 'labels', 'attachments',
+          'startDate', 'dueDate', 'cancelledDate', 'estimatedHours', 'labels', 'attachments',
           'status', 'submissionStatus', 'submissionNote', 'reviewResult', 'reviewNote',
-          'isLocked', 'participantIds', 'departmentId', 'createdAt', 'updatedAt'
+          'isLocked', 'assignmentPeriods', 'participantIds', 'departmentId', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         data.code is string && data.code.size() >= 2 && data.code.size() <= 32 &&
@@ -271,15 +294,28 @@ service cloud.firestore {
         data.priority in ['THAP', 'TRUNG_BINH', 'CAO', 'KHAN_CAP'] &&
         (!('startDate' in data) || (data.startDate is string && data.startDate.size() <= 20)) &&
         (!('dueDate' in data) || (data.dueDate is string && data.dueDate.size() <= 20)) &&
+        (!('cancelledDate' in data) || (data.cancelledDate is string && data.cancelledDate.size() <= 20)) &&
         (!('estimatedHours' in data) || (data.estimatedHours is number && data.estimatedHours >= 0 && data.estimatedHours <= 10000)) &&
         (!('labels' in data) || (data.labels is list && data.labels.size() <= 10 && (data.labels.size() == 0 || data.labels[0] is string))) &&
         (!('attachments' in data) || (data.attachments is list && data.attachments.size() <= 10 && (data.attachments.size() == 0 || data.attachments[0] is string))) &&
-        data.status in ['MOI', 'DANG_THUC_HIEN', 'CHO_XAC_NHAN', 'CHUA_HOAN_THANH', 'HOAN_THANH', 'TAM_HOAN', 'HUY'] &&
+        data.status in ['MOI', 'DANG_THUC_HIEN', 'CHO_XAC_NHAN', 'CHUA_HOAN_THANH', 'HOAN_THANH', 'TAM_HOAN', 'HUY_CHO_XAC_NHAN', 'HUY'] &&
         data.submissionStatus in ['CHUA_NOP', 'DA_NOP'] &&
         (!('submissionNote' in data) || (data.submissionNote is string && data.submissionNote.size() <= 1000)) &&
         data.reviewResult in ['CHO_XAC_NHAN', 'DA_HOAN_THANH', 'CHUA_HOAN_THANH'] &&
         (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 1000)) &&
         data.isLocked is bool &&
+        (!('assignmentPeriods' in data) || (
+          data.assignmentPeriods is list &&
+          data.assignmentPeriods.size() <= 30 &&
+          (data.assignmentPeriods.size() == 0 || (
+            data.assignmentPeriods[0] is map &&
+            data.assignmentPeriods[0].keys().hasAll(['userId', 'fromDate']) &&
+            data.assignmentPeriods[0].keys().hasOnly(['userId', 'fromDate', 'toDate']) &&
+            isValidId(data.assignmentPeriods[0].userId) &&
+            data.assignmentPeriods[0].fromDate is string && data.assignmentPeriods[0].fromDate.size() <= 20 &&
+            (!('toDate' in data.assignmentPeriods[0]) || (data.assignmentPeriods[0].toDate is string && data.assignmentPeriods[0].toDate.size() <= 20))
+          ))
+        )) &&
         data.participantIds is list && data.participantIds.size() >= 1 && data.participantIds.size() <= 50 && data.participantIds[0] is string &&
         isValidSpaceId(data.departmentId) &&
         data.createdAt is timestamp &&
@@ -354,14 +390,16 @@ service cloud.firestore {
 
     function isValidSystemConfig(data) {
       return data.keys().hasAll(['lockHour', 'lockMinute', 'reminderHour', 'reminderMinute', 'timezone', 'defaultLabels', 'updatedAt']) &&
-        data.keys().hasOnly(['lockHour', 'lockMinute', 'reminderHour', 'reminderMinute', 'timezone', 'defaultLabels', 'holidays', 'departmentId', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['lockHour', 'lockMinute', 'reminderHour', 'reminderMinute', 'timezone', 'defaultLabels', 'workingWeekdays', 'holidays', 'extraWorkingDates', 'departmentId', 'updatedBy', 'updatedAt']) &&
         data.lockHour is int && data.lockHour >= 0 && data.lockHour <= 23 &&
         data.lockMinute is int && data.lockMinute >= 0 && data.lockMinute <= 59 &&
         data.reminderHour is int && data.reminderHour >= 0 && data.reminderHour <= 23 &&
         data.reminderMinute is int && data.reminderMinute >= 0 && data.reminderMinute <= 59 &&
         data.timezone is string && data.timezone.size() <= 40 &&
         data.defaultLabels is list && data.defaultLabels.size() <= 30 && (data.defaultLabels.size() == 0 || data.defaultLabels[0] is string) &&
-        (!('holidays' in data) || (data.holidays is list && data.holidays.size() <= 50 && (data.holidays.size() == 0 || data.holidays[0] is string))) &&
+        (!('workingWeekdays' in data) || (data.workingWeekdays is list && data.workingWeekdays.size() <= 7 && (data.workingWeekdays.size() == 0 || data.workingWeekdays[0] is int))) &&
+        (!('holidays' in data) || (data.holidays is list && data.holidays.size() <= 120 && (data.holidays.size() == 0 || data.holidays[0] is string))) &&
+        (!('extraWorkingDates' in data) || (data.extraWorkingDates is list && data.extraWorkingDates.size() <= 120 && (data.extraWorkingDates.size() == 0 || data.extraWorkingDates[0] is string))) &&
         (!('departmentId' in data) || isValidSpaceId(data.departmentId)) &&
         (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 128)) &&
         data.updatedAt is timestamp;
@@ -493,34 +531,47 @@ service cloud.firestore {
           )
         );
 
-      allow update: if isValidId(userId) && isSignedIn() &&
-        isValidUserProfile(incoming()) &&
-        incoming().uid == userId &&
-        (!('uid' in existing()) || existing().uid == '' || incoming().uid == existing().uid) &&
-        (!('departmentId' in existing()) || incoming().departmentId == existing().departmentId) &&
+      allow update: if isValidId(userId) && isSignedIn() && (
         (
-          (('createdAt' in existing()) && (existing().createdAt is timestamp) && incoming().createdAt == existing().createdAt) ||
-          ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time)
-        ) &&
-        incoming().updatedAt == request.time && (
-          isSpaceAdmin(incoming().departmentId) ||
+          isSpaceDepartmentHeadOrAdmin(existing().departmentId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['groupId', 'updatedAt']) &&
+          incoming().groupId is string && incoming().groupId.size() <= 64 &&
+          incoming().updatedAt == request.time &&
+          incoming().departmentId == existing().departmentId &&
+          incoming().roles == existing().roles &&
+          incoming().isActive == existing().isActive &&
+          (!('authUid' in existing()) || incoming().authUid == existing().authUid)
+        ) ||
+        (
+          isValidUserProfile(incoming()) &&
+          incoming().uid == userId &&
+          (!('uid' in existing()) || existing().uid == '' || incoming().uid == existing().uid) &&
+          (!('departmentId' in existing()) || incoming().departmentId == existing().departmentId) &&
           (
-            isBoundSelf(userId) &&
-            'authUid' in existing() &&
-            incoming().authUid == existing().authUid &&
-            incoming().roles == existing().roles &&
-            incoming().isActive == existing().isActive &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['mustChangePassword', 'encryptedAccount', 'updatedAt'])
-          ) ||
-          (
-            userId == defaultAdminUid(incoming().departmentId) &&
-            (!('authUid' in existing()) || existing().authUid == '') &&
-            isBootstrapAdminCaller(incoming().departmentId) &&
-            incoming().authUid == request.auth.uid &&
-            incoming().roles == existing().roles &&
-            incoming().isActive == true
+            (('createdAt' in existing()) && (existing().createdAt is timestamp) && incoming().createdAt == existing().createdAt) ||
+            ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time)
+          ) &&
+          incoming().updatedAt == request.time && (
+            isSpaceAdmin(incoming().departmentId) ||
+            (
+              isBoundSelf(userId) &&
+              'authUid' in existing() &&
+              incoming().authUid == existing().authUid &&
+              incoming().roles == existing().roles &&
+              incoming().isActive == existing().isActive &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['mustChangePassword', 'encryptedAccount', 'updatedAt'])
+            ) ||
+            (
+              userId == defaultAdminUid(incoming().departmentId) &&
+              (!('authUid' in existing()) || existing().authUid == '') &&
+              isBootstrapAdminCaller(incoming().departmentId) &&
+              incoming().authUid == request.auth.uid &&
+              incoming().roles == existing().roles &&
+              incoming().isActive == true
+            )
           )
-        );
+        )
+      );
 
       allow delete: if isValidId(userId) && isSignedIn() &&
         userId != defaultAdminUid(existing().departmentId) &&
@@ -557,15 +608,16 @@ service cloud.firestore {
         isValidGroup(incoming()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        isSpaceAdmin(incoming().departmentId);
+        isSpaceDepartmentHeadOrAdmin(incoming().departmentId);
       allow update: if isValidId(groupId) && isSignedIn() &&
         isValidGroup(incoming()) &&
         incoming().id == existing().id &&
         incoming().departmentId == existing().departmentId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        isSpaceAdmin(existing().departmentId);
-      allow delete: if isValidId(groupId) && isSignedIn() && isSpaceSuperAdmin(existing().departmentId);
+        isSpaceDepartmentHeadOrAdmin(existing().departmentId);
+      allow delete: if isValidId(groupId) && isSignedIn() &&
+        isSpaceDepartmentHeadOrAdmin(existing().departmentId);
     }
 
     // 7. Projects
@@ -786,14 +838,21 @@ service cloud.firestore {
     match /systemConfigs/{configId} {
       allow get: if isValidId(configId) && isSignedIn() &&
         isSpaceMember(configId == 'department' ? 'DAMA2' : configId);
-      allow create, update: if isValidId(configId) && isSignedIn() &&
+      allow create: if isValidId(configId) && isSignedIn() &&
+        isValidSystemConfig(incoming()) &&
+        incoming().updatedAt == request.time &&
+        (configId == 'department' || incoming().departmentId == configId) && (
+          isSpaceDepartmentHeadOrAdmin(configId == 'department' ? 'DAMA2' : configId) ||
+          isBootstrapAdminCaller(configId == 'department' ? 'DAMA2' : configId)
+        );
+      allow update: if isValidId(configId) && isSignedIn() &&
         isValidSystemConfig(incoming()) &&
         incoming().updatedAt == request.time &&
         (configId == 'department' || incoming().departmentId == configId) && (
           isSpaceAdmin(configId == 'department' ? 'DAMA2' : configId) ||
           (
-            !exists(/databases/$(database)/documents/systemConfigs/$(configId)) &&
-            isBootstrapAdminCaller(configId == 'department' ? 'DAMA2' : configId)
+            isSpaceDepartmentHeadOrAdmin(configId == 'department' ? 'DAMA2' : configId) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['workingWeekdays', 'holidays', 'extraWorkingDates', 'updatedBy', 'updatedAt'])
           )
         );
       allow delete: if isValidId(configId) && isSignedIn() &&

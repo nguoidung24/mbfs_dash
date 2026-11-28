@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowRight,
   ArrowUp,
+  Ban,
   CheckCircle2,
   Clock,
   Flame,
@@ -12,49 +13,80 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  EFFECTIVE_TASK_STATUS_LABELS,
+  EffectiveTaskStatus,
   PRIORITY_LABELS,
   PROJECT_STATUS_LABELS,
   ProjectStatus,
   TASK_STATUS_LABELS,
+  TaskItem,
   TaskPriority,
   TaskStatus,
 } from '../types/domain';
+import { getEffectiveTaskStatus, isTaskOverdue } from '../lib/time';
+
+function mapStoredToEffective(status: TaskStatus): EffectiveTaskStatus {
+  if (status === 'MOI') return 'CHUA_BAT_DAU';
+  return status;
+}
 
 export function TaskStatusLabel({
+  task,
   status,
-  isOverdue = false,
+  isOverdue,
 }: {
-  status: TaskStatus;
+  task?: TaskItem;
+  status?: TaskStatus;
   isOverdue?: boolean;
 }) {
-  const colorMap: Record<TaskStatus, string> = {
-    MOI: 'text-slate-600',
+  const effectiveStatus: EffectiveTaskStatus = task
+    ? getEffectiveTaskStatus(task)
+    : mapStoredToEffective(status || 'DANG_THUC_HIEN');
+  const overdue =
+    typeof isOverdue === 'boolean'
+      ? isOverdue
+      : task
+      ? isTaskOverdue(task)
+      : false;
+
+  const colorMap: Record<EffectiveTaskStatus, string> = {
+    CHUA_BAT_DAU: 'text-slate-600',
     DANG_THUC_HIEN: 'text-blue-700',
+    QUA_HAN: 'text-red-600 font-semibold',
     CHO_XAC_NHAN: 'text-amber-700',
     CHUA_HOAN_THANH: 'text-red-700',
     HOAN_THANH: 'text-emerald-700',
     TAM_HOAN: 'text-slate-500',
+    HUY_CHO_XAC_NHAN: 'text-orange-700',
     HUY: 'text-slate-400 line-through',
   };
 
+  const labelText =
+    EFFECTIVE_TASK_STATUS_LABELS[effectiveStatus] ||
+    (status ? TASK_STATUS_LABELS[status] : 'Đang thực hiện');
+
   const Icon =
-    status === 'HOAN_THANH'
+    effectiveStatus === 'HOAN_THANH'
       ? CheckCircle2
-      : status === 'CHO_XAC_NHAN'
+      : effectiveStatus === 'CHO_XAC_NHAN'
       ? Send
-      : status === 'CHUA_HOAN_THANH'
+      : effectiveStatus === 'QUA_HAN' || effectiveStatus === 'CHUA_HOAN_THANH'
       ? AlertCircle
-      : status === 'TAM_HOAN'
+      : effectiveStatus === 'TAM_HOAN'
       ? PauseCircle
-      : status === 'HUY'
+      : effectiveStatus === 'HUY_CHO_XAC_NHAN'
+      ? Ban
+      : effectiveStatus === 'HUY'
       ? XCircle
       : Clock;
 
+  const showTrailingOverdue = overdue && effectiveStatus !== 'QUA_HAN';
+
   return (
     <span className="inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap">
-      <Icon className={`w-3.5 h-3.5 shrink-0 ${colorMap[status]}`} />
-      <span className={colorMap[status]}>{TASK_STATUS_LABELS[status]}</span>
-      {isOverdue && (
+      <Icon className={`w-3.5 h-3.5 shrink-0 ${colorMap[effectiveStatus]}`} />
+      <span className={colorMap[effectiveStatus]}>{labelText}</span>
+      {showTrailingOverdue && (
         <>
           <span className="text-slate-300" aria-hidden="true">·</span>
           <span className="text-red-600 font-semibold">Quá hạn</span>

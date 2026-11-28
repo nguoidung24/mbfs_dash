@@ -43,6 +43,7 @@ import {
   activateLegacyUserAuthByAdmin,
   createGroupByAdmin,
   deduplicateDuplicateUsersBySuperAdmin,
+  deleteGroupByAdmin,
   fetchUserEmailForAdmin,
   GoogleDbAdminUser,
   saveGroupByAdmin,
@@ -53,8 +54,9 @@ import {
   toggleUserLockByAdmin,
   wipeAllDepartmentData,
 } from '../lib/firestoreService';
-import { canManageUsers } from '../lib/rbac';
-import { formatTimestamp } from '../lib/time';
+import { canConfigureWorkCalendar, canManageGroups, canManageUsers } from '../lib/rbac';
+import { formatTimestamp, getNormalizedWorkingWeekdays } from '../lib/time';
+import { WorkCalendarConfigPanel } from './WorkCalendarConfigPanel';
 
 interface AdminViewProps {
   currentUser: UserProfile;
@@ -81,6 +83,7 @@ export function AdminView({
 }: AdminViewProps) {
   const [tab, setTab] = useState<'USERS' | 'GROUPS' | 'CONFIG' | 'DATA' | 'AUDIT'>('USERS');
   const isAdmin = canManageUsers(currentUser);
+  const canEditGroups = canManageGroups(currentUser);
 
   // User modal
   const [userModalOpen, setUserModalOpen] = useState(false);
@@ -107,28 +110,32 @@ export function AdminView({
   const [activateError, setActivateError] = useState('');
   const [activating, setActivating] = useState(false);
 
-  // Group create / edit modal
+  // Group create / edit / delete modal
   const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<WorkGroup | null>(null);
   const [gCode, setGCode] = useState('');
   const [gName, setGName] = useState('');
   const [gDesc, setGDesc] = useState('');
   const [gLeader, setGLeader] = useState('');
+  const [gMemberUids, setGMemberUids] = useState<string[]>([]);
+  const [groupModalError, setGroupModalError] = useState('');
   const [savingGroup, setSavingGroup] = useState(false);
+
+  const [deleteGroupTarget, setDeleteGroupTarget] = useState<WorkGroup | null>(null);
+  const [deletingGroup, setDeletingGroup] = useState(false);
+  const [deleteGroupError, setDeleteGroupError] = useState('');
 
   // Config state
   const [lockHour, setLockHour] = useState(String(config?.lockHour ?? 23));
   const [lockMinute, setLockMinute] = useState(String(config?.lockMinute ?? 59));
   const [reminderHour, setReminderHour] = useState(String(config?.reminderHour ?? 17));
   const [reminderMinute, setReminderMinute] = useState(String(config?.reminderMinute ?? 30));
-  const [labelsInput, setLabelsInput] = useState((config?.defaultLabels || []).join(', '));
 
   useEffect(() => {
     setLockHour(String(config?.lockHour ?? 23));
     setLockMinute(String(config?.lockMinute ?? 59));
     setReminderHour(String(config?.reminderHour ?? 17));
     setReminderMinute(String(config?.reminderMinute ?? 30));
-    setLabelsInput((config?.defaultLabels || []).join(', '));
   }, [config]);
 
   // Backup / Import / Wipe state
@@ -270,21 +277,49 @@ export function AdminView({
   }
 
   function openCreateGroup() {
+    let nextNum = groups.length + 1;
+    const existingCodes = new Set(groups.map((g) => g.code.trim().toUpperCase()));
+    while (existingCodes.has(`NHOM-${nextNum}`)) {
+      nextNum += 1;
+    }
     setEditingGroup(null);
-    setGCode(`NHOM-${groups.length + 1}`);
+    setGCode(`NHOM-${nextNum}`);
     setGName('');
     setGDesc('');
     setGLeader('');
+    setGMemberUids([]);
+    setGroupModalError('');
     setGroupModalOpen(true);
   }
 
   function openEditGroup(g: WorkGroup) {
+    const activeMembers = users
+      .filter((u) => u.isActive && u.groupId === g.id)
+      .map((u) => u.uid);
+    const leaderIsActive = g.leaderId && users.some((u) => u.uid === g.leaderId && u.isActive);
+    const initialMembers = Array.from(
+      new Set([...activeMembers, ...(leaderIsActive ? [g.leaderId] : [])])
+    );
     setEditingGroup(g);
     setGCode(g.code);
     setGName(g.name);
     setGDesc(g.description || '');
     setGLeader(g.leaderId || '');
+    setGMemberUids(initialMembers);
+    setGroupModalError('');
     setGroupModalOpen(true);
+  }
+
+  function toggleGroupMember(uid: string) {
+    setGMemberUids((prev) => {
+      if (prev.includes(uid)) {
+        if (gLeader === uid) {
+          setGLeader('');
+        }
+        return prev.filter((id) => id !== uid);
+      }
+      return [...prev, uid];
+    });
   }
 
   function toggleRole(r: RoleCode) {
@@ -376,43 +411,78 @@ export function AdminView({
 
   async function handleSaveGroup(e: React.FormEvent) {
     e.preventDefault();
-    if (!gName.trim()) return;
+    setGroupModalError('');
+    const cleanCode = gCode.trim().toUpperCase();
+    const cleanName = gName.trim();
+    if (!cleanCode || !cleanName) {
+      setGroupModalError('Vui lòng nhập đầy đủ mã nhóm và tên nhóm.');
+      return;
+    }
+    const duplicateCode = groups.some(
+      (g) => g.code.trim().toUpperCase() === cleanCode && g.id !== editingGroup?.id
+    );
+    if (duplicateCode) {
+      setGroupModalError(`Mã nhóm "${cleanCode}" đã tồn tại. Vui lòng chọn mã khác.`);
+      return;
+    }
+
     setSavingGroup(true);
     try {
       if (editingGroup) {
         await saveGroupByAdmin({
           group: editingGroup,
-          name: gName,
+          code: cleanCode,
+          name: cleanName,
           description: gDesc,
           leaderId: gLeader,
+          memberUids: gMemberUids,
           allUsers: users,
           actor: currentUser,
         });
-        onNotify('Đã cập nhật thông tin nhóm việc.');
+        onNotify(`Đã cập nhật nhóm việc ${cleanCode}.`);
       } else {
         await createGroupByAdmin({
-          code: gCode || `NHOM-${groups.length + 1}`,
-          name: gName,
+          code: cleanCode,
+          name: cleanName,
           description: gDesc,
           leaderId: gLeader,
+          memberUids: gMemberUids,
           allUsers: users,
           actor: currentUser,
         });
-        onNotify('Đã tạo nhóm việc mới.');
+        onNotify(`Đã tạo nhóm việc ${cleanCode}.`);
       }
       setGroupModalOpen(false);
       setEditingGroup(null);
+    } catch (err) {
+      setGroupModalError(err instanceof Error ? err.message : 'Không thể lưu nhóm việc.');
     } finally {
       setSavingGroup(false);
     }
   }
 
+  async function handleDeleteGroup() {
+    if (!deleteGroupTarget) return;
+    setDeletingGroup(true);
+    setDeleteGroupError('');
+    try {
+      const targetCode = deleteGroupTarget.code;
+      await deleteGroupByAdmin({
+        group: deleteGroupTarget,
+        allUsers: users,
+        actor: currentUser,
+      });
+      setDeleteGroupTarget(null);
+      onNotify(`Đã xóa nhóm việc ${targetCode}.`);
+    } catch (err) {
+      setDeleteGroupError(err instanceof Error ? err.message : 'Không thể xóa nhóm việc.');
+    } finally {
+      setDeletingGroup(false);
+    }
+  }
+
   async function handleSaveConfig(e: React.FormEvent) {
     e.preventDefault();
-    const labels = labelsInput
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
     await saveSystemConfigByAdmin({
       config: {
         lockHour: Math.min(23, Math.max(0, Number(lockHour) || 23)),
@@ -420,7 +490,10 @@ export function AdminView({
         reminderHour: Math.min(23, Math.max(0, Number(reminderHour) || 17)),
         reminderMinute: Math.min(59, Math.max(0, Number(reminderMinute) || 30)),
         timezone: 'Asia/Ho_Chi_Minh',
-        defaultLabels: labels,
+        defaultLabels: config?.defaultLabels || [],
+        workingWeekdays: getNormalizedWorkingWeekdays(config),
+        holidays: config?.holidays || [],
+        extraWorkingDates: config?.extraWorkingDates || [],
       },
       actor: currentUser,
       allUsers: users,
@@ -558,7 +631,7 @@ export function AdminView({
             }`}
           >
             <Settings className="w-3.5 h-3.5" />
-            Cấu hình khóa ngày
+            {canConfigureWorkCalendar(currentUser) ? 'Cấu hình & Lịch làm việc' : 'Cấu hình hệ thống'}
           </button>
           {isAdmin && (
             <button
@@ -594,11 +667,11 @@ export function AdminView({
           </button>
         )}
 
-        {isAdmin && tab === 'GROUPS' && (
+        {canEditGroups && tab === 'GROUPS' && (
           <button
             type="button"
             onClick={openCreateGroup}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 sm:py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 sm:py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
             Thêm nhóm việc
@@ -890,11 +963,11 @@ export function AdminView({
               <p className="text-sm text-slate-600">
                 Chưa có nhóm việc nào trong phòng ban.
               </p>
-              {isAdmin && (
+              {canEditGroups && (
                 <button
                   type="button"
                   onClick={openCreateGroup}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 whitespace-nowrap"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Tạo nhóm việc đầu tiên
@@ -909,30 +982,60 @@ export function AdminView({
                 return (
                   <div
                     key={g.id}
-                    className="bg-white border border-slate-200 rounded-xl p-5 space-y-3"
+                    className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-3"
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="font-mono text-xs font-semibold text-blue-700">{g.code}</div>
-                        <h3 className="text-base font-semibold text-slate-900 mt-0.5">{g.name}</h3>
+                    <div className="space-y-2.5">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="font-mono text-xs font-semibold text-blue-700">
+                            {g.code}
+                          </div>
+                          <h3 className="text-base font-semibold text-slate-900 mt-0.5 break-words">
+                            {g.name}
+                          </h3>
+                        </div>
+                        {canEditGroups && (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => openEditGroup(g)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-700 border border-blue-200 rounded-lg hover:bg-blue-50 whitespace-nowrap shrink-0"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              Sửa
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDeleteGroupError('');
+                                setDeleteGroupTarget(g);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 border border-red-200 rounded-lg hover:bg-red-50 whitespace-nowrap shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Xóa
+                            </button>
+                          </div>
+                        )}
                       </div>
-                      {isAdmin && (
-                        <button
-                          type="button"
-                          onClick={() => openEditGroup(g)}
-                          className="text-xs font-medium text-blue-700 hover:underline"
-                        >
-                          Chỉnh sửa
-                        </button>
-                      )}
+                      <p className="text-xs text-slate-600">{g.description || '—'}</p>
                     </div>
-                    <p className="text-xs text-slate-600">{g.description || '—'}</p>
-                    <div className="pt-2 border-t border-slate-100 text-xs text-slate-600 flex justify-between">
-                      <span>
-                        Trưởng nhóm:{' '}
-                        <strong className="text-slate-900">{leader?.fullName || '—'}</strong>
-                      </span>
-                      <span className="tabular-nums">{members.length} nhân sự</span>
+
+                    <div className="pt-3 border-t border-slate-100 space-y-1.5 text-xs text-slate-600">
+                      <div className="flex items-center justify-between gap-2">
+                        <span>
+                          Trưởng nhóm:{' '}
+                          <strong className="text-slate-900">{leader?.fullName || '—'}</strong>
+                        </span>
+                        <span className="tabular-nums font-medium text-slate-700 whitespace-nowrap">
+                          {members.length} nhân sự
+                        </span>
+                      </div>
+                      {members.length > 0 && (
+                        <div className="text-[11px] text-slate-500 leading-relaxed">
+                          Thành viên: {members.map((m) => m.fullName).join(', ')}
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -943,92 +1046,105 @@ export function AdminView({
       )}
 
       {tab === 'CONFIG' && (
-        <form
-          onSubmit={handleSaveConfig}
-          className="bg-white border border-slate-200 rounded-xl p-6 max-w-xl space-y-4"
-        >
-          <h3 className="text-sm font-semibold text-slate-900">
-            Cấu hình khóa ngày & Nhãn nghiệp vụ (Múi giờ Asia/Ho_Chi_Minh)
-          </h3>
-
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Giờ khóa nhật ký ngày
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  min="0"
-                  max="23"
-                  disabled={!isAdmin}
-                  value={lockHour}
-                  onChange={(e) => setLockHour(e.target.value)}
-                  className="w-20 px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
-                />
-                <span>:</span>
-                <input
-                  type="number"
-                  min="0"
-                  max="59"
-                  disabled={!isAdmin}
-                  value={lockMinute}
-                  onChange={(e) => setLockMinute(e.target.value)}
-                  className="w-20 px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
-                />
-              </div>
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+          <div className="xl:col-span-7 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4">
+            <div className="border-b border-slate-200 pb-3">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Cấu hình Ngày làm việc &amp; Ngày nghỉ
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Trưởng phòng và Quản trị hệ thống thiết lập ngày làm việc chuẩn (mặc định Thứ 2 – Thứ 6), ngày nghỉ lễ và ngày làm bù.
+              </p>
             </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Giờ nhắc nhở cuối ngày
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  min="0"
-                  max="23"
-                  disabled={!isAdmin}
-                  value={reminderHour}
-                  onChange={(e) => setReminderHour(e.target.value)}
-                  className="w-20 px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
-                />
-                <span>:</span>
-                <input
-                  type="number"
-                  min="0"
-                  max="59"
-                  disabled={!isAdmin}
-                  value={reminderMinute}
-                  onChange={(e) => setReminderMinute(e.target.value)}
-                  className="w-20 px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
-              Danh sách nhãn mặc định (phân tách bằng dấu phẩy)
-            </label>
-            <input
-              type="text"
-              disabled={!isAdmin}
-              value={labelsInput}
-              onChange={(e) => setLabelsInput(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+            <WorkCalendarConfigPanel
+              currentUser={currentUser}
+              users={users}
+              config={config}
+              onNotify={onNotify}
             />
           </div>
 
-          {isAdmin && (
-            <button
-              type="submit"
-              className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800"
-            >
-              Lưu cấu hình
-            </button>
-          )}
-        </form>
+          <form
+            onSubmit={handleSaveConfig}
+            className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4"
+          >
+            <div className="border-b border-slate-200 pb-3">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Giờ khóa nhật ký &amp; Nhắc nhở (UTC+7)
+              </h3>
+              {!isAdmin && (
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Chỉ Quản trị hệ thống được thay đổi giờ khóa nhật ký và giờ nhắc nhở.
+                </p>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Giờ khóa nhật ký ngày
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min="0"
+                    max="23"
+                    disabled={!isAdmin}
+                    value={lockHour}
+                    onChange={(e) => setLockHour(e.target.value)}
+                    className="w-20 px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums disabled:bg-slate-50"
+                  />
+                  <span>:</span>
+                  <input
+                    type="number"
+                    min="0"
+                    max="59"
+                    disabled={!isAdmin}
+                    value={lockMinute}
+                    onChange={(e) => setLockMinute(e.target.value)}
+                    className="w-20 px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums disabled:bg-slate-50"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Giờ nhắc nhở cuối ngày
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min="0"
+                    max="23"
+                    disabled={!isAdmin}
+                    value={reminderHour}
+                    onChange={(e) => setReminderHour(e.target.value)}
+                    className="w-20 px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums disabled:bg-slate-50"
+                  />
+                  <span>:</span>
+                  <input
+                    type="number"
+                    min="0"
+                    max="59"
+                    disabled={!isAdmin}
+                    value={reminderMinute}
+                    onChange={(e) => setReminderMinute(e.target.value)}
+                    className="w-20 px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums disabled:bg-slate-50"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {isAdmin && (
+              <button
+                type="submit"
+                className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800"
+              >
+                Lưu cấu hình giờ khóa &amp; nhắc nhở
+              </button>
+            )}
+          </form>
+        </div>
       )}
 
       {tab === 'DATA' && isAdmin && (
@@ -1593,24 +1709,31 @@ export function AdminView({
       {/* Group Create / Edit Modal */}
       {groupModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4">
-            <div className="flex items-center justify-between">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 shrink-0">
               <h3 className="text-base font-semibold text-slate-900">
-                {editingGroup ? `Chỉnh sửa ${editingGroup.code}` : 'Thêm nhóm việc mới'}
+                {editingGroup ? `Chỉnh sửa nhóm ${editingGroup.code}` : 'Thêm nhóm việc mới'}
               </h3>
               <button
                 type="button"
                 onClick={() => {
                   setGroupModalOpen(false);
                   setEditingGroup(null);
+                  setGroupModalError('');
                 }}
                 className="p-1 text-slate-400 hover:text-slate-700"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={handleSaveGroup} className="space-y-3">
-              {!editingGroup && (
+            <form onSubmit={handleSaveGroup} className="flex-1 overflow-y-auto p-6 space-y-3.5">
+              {groupModalError && (
+                <div className="p-3 text-xs text-red-800 bg-red-50 border border-red-200 rounded-lg">
+                  {groupModalError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
                     Mã nhóm *
@@ -1624,64 +1747,219 @@ export function AdminView({
                     className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
                   />
                 </div>
-              )}
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Tên nhóm *</label>
-                <input
-                  type="text"
-                  required
-                  value={gName}
-                  onChange={(e) => setGName(e.target.value)}
-                  placeholder="VD: Nhóm 1: Hành chính tổng hợp"
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                />
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Tên nhóm *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={gName}
+                    onChange={(e) => setGName(e.target.value)}
+                    placeholder="VD: Nhóm 1: Hành chính tổng hợp"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
               </div>
+
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Mô tả</label>
                 <textarea
                   rows={2}
                   value={gDesc}
                   onChange={(e) => setGDesc(e.target.value)}
+                  placeholder="Phạm vi công việc hoặc nhiệm vụ chính của nhóm..."
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                 />
               </div>
+
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
                   Trưởng nhóm
                 </label>
                 <select
                   value={gLeader}
-                  onChange={(e) => setGLeader(e.target.value)}
+                  onChange={(e) => {
+                    const nextLeader = e.target.value;
+                    setGLeader(nextLeader);
+                    if (nextLeader) {
+                      setGMemberUids((prev) =>
+                        prev.includes(nextLeader) ? prev : [...prev, nextLeader]
+                      );
+                    }
+                  }}
                   className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
                 >
                   <option value="">Chưa chỉ định</option>
-                  {users.map((u) => (
-                    <option key={u.uid} value={u.uid}>
-                      {u.fullName} ({u.employeeCode})
-                    </option>
-                  ))}
+                  {users
+                    .filter((u) => u.isActive)
+                    .map((u) => (
+                      <option key={u.uid} value={u.uid}>
+                        {u.fullName} ({u.employeeCode})
+                      </option>
+                    ))}
                 </select>
               </div>
-              <div className="flex justify-end gap-2 pt-2">
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-medium text-slate-700">
+                    Thành viên nhóm
+                  </label>
+                  <span className="text-[11px] text-slate-500 tabular-nums">
+                    Đã chọn {gMemberUids.length} nhân sự
+                  </span>
+                </div>
+                <div className="max-h-48 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+                  {users.filter((u) => u.isActive).length === 0 ? (
+                    <div className="p-3 text-xs text-slate-500 text-center">
+                      Chưa có nhân sự đang hoạt động.
+                    </div>
+                  ) : (
+                    users
+                      .filter((u) => u.isActive)
+                      .map((u) => {
+                        const checked = gMemberUids.includes(u.uid);
+                        const currentGroup = groups.find((grp) => grp.id === u.groupId);
+                        const isLeader = gLeader === u.uid;
+                        return (
+                          <label
+                            key={u.uid}
+                            className={`flex items-center justify-between gap-2 px-3 py-2 text-xs cursor-pointer hover:bg-slate-50 ${
+                              checked ? 'bg-blue-50/40' : ''
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleGroupMember(u.uid)}
+                                className="rounded border-slate-300 text-blue-700"
+                              />
+                              <div className="min-w-0">
+                                <span className="font-medium text-slate-900">
+                                  {u.fullName}
+                                </span>{' '}
+                                <span className="font-mono text-[11px] text-slate-500">
+                                  ({u.employeeCode})
+                                </span>
+                                {isLeader && (
+                                  <span className="ml-1.5 text-[11px] font-medium text-blue-700">
+                                    · Trưởng nhóm
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <span className="text-[11px] text-slate-500 shrink-0">
+                              {currentGroup && currentGroup.id !== editingGroup?.id
+                                ? `Đang ở ${currentGroup.code}`
+                                : currentGroup
+                                  ? currentGroup.code
+                                  : 'Chưa phân nhóm'}
+                            </span>
+                          </label>
+                        );
+                      })
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Nhân sự được chọn sẽ được cập nhật thuộc nhóm này; nhân sự bị bỏ chọn sẽ được gỡ khỏi nhóm.
+                </p>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
                 <button
                   type="button"
                   onClick={() => {
                     setGroupModalOpen(false);
                     setEditingGroup(null);
+                    setGroupModalError('');
                   }}
-                  className="px-3.5 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg"
+                  className="px-3.5 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg whitespace-nowrap"
                 >
                   Hủy
                 </button>
                 <button
                   type="submit"
                   disabled={savingGroup}
-                  className="px-3.5 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-50"
+                  className="px-3.5 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap"
                 >
-                  {savingGroup ? 'Đang lưu...' : 'Lưu nhóm'}
+                  {savingGroup ? 'Đang lưu...' : editingGroup ? 'Lưu thay đổi' : 'Tạo nhóm'}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Group Confirmation Modal */}
+      {deleteGroupTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 text-red-700 font-semibold text-base">
+                <AlertTriangle className="w-5 h-5 shrink-0" />
+                <span>Xác nhận xóa nhóm việc</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!deletingGroup) {
+                    setDeleteGroupTarget(null);
+                    setDeleteGroupError('');
+                  }
+                }}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {deleteGroupError && (
+              <div className="p-3 text-xs text-red-800 bg-red-50 border border-red-200 rounded-lg">
+                {deleteGroupError}
+              </div>
+            )}
+
+            <div className="space-y-2 text-xs text-slate-600 leading-relaxed">
+              <p>
+                Bạn có chắc chắn muốn xóa nhóm{' '}
+                <strong className="text-slate-900 font-mono">{deleteGroupTarget.code}</strong> —{' '}
+                <strong className="text-slate-900">{deleteGroupTarget.name}</strong>?
+              </p>
+              <p>
+                {(() => {
+                  const affectedCount = users.filter(
+                    (u) => u.groupId === deleteGroupTarget.id
+                  ).length;
+                  return affectedCount > 0
+                    ? `Hiện có ${affectedCount} nhân sự thuộc nhóm này; khi xóa, hệ thống sẽ tự động gỡ phân nhóm cho các nhân sự đó và giữ nguyên lịch sử công việc.`
+                    : 'Nhóm này hiện chưa có nhân sự nào; lịch sử công việc trước đây vẫn được giữ nguyên.';
+                })()}
+              </p>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                disabled={deletingGroup}
+                onClick={() => {
+                  setDeleteGroupTarget(null);
+                  setDeleteGroupError('');
+                }}
+                className="px-3.5 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg whitespace-nowrap disabled:opacity-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={deletingGroup}
+                onClick={handleDeleteGroup}
+                className="px-3.5 py-2 text-xs font-medium text-white bg-red-700 rounded-lg hover:bg-red-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                {deletingGroup ? 'Đang xóa...' : 'Xác nhận xóa nhóm'}
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -6,6 +6,7 @@ import { canReviewTask } from '../lib/rbac';
 import {
   filterTasksByDateRange,
   formatDisplayDate,
+  getTaskStatusDetail,
   isTaskOverdue,
   TaskDateFilterMode,
 } from '../lib/time';
@@ -67,10 +68,15 @@ export function MyWorkspaceView({
     () =>
       dateFilteredTasks.filter(
         (t) =>
-          t.status === 'CHO_XAC_NHAN' &&
+          (t.status === 'CHO_XAC_NHAN' || t.status === 'HUY_CHO_XAC_NHAN') &&
           canReviewTask(currentUser, t, projects, groups)
       ),
     [dateFilteredTasks, currentUser, projects, groups]
+  );
+
+  const approvablePendingReview = useMemo(
+    () => pendingReview.filter((t) => t.status === 'CHO_XAC_NHAN'),
+    [pendingReview]
   );
 
   const overdueTasks = useMemo(
@@ -94,7 +100,7 @@ export function MyWorkspaceView({
   }
 
   async function handleBatchApprove() {
-    const targets = pendingReview.filter((t) => selectedIds.includes(t.id));
+    const targets = approvablePendingReview.filter((t) => selectedIds.includes(t.id));
     if (targets.length === 0) return;
     setBatching(true);
     try {
@@ -266,29 +272,29 @@ export function MyWorkspaceView({
               onClick={onCreateTask}
               className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800"
             >
-              Tạo công việc mới
+              Tạo / Giao việc mới
             </button>
           </div>
         ) : (
           <>
             {/* Mobile Tap Cards (< md) */}
             <div className="md:hidden divide-y divide-slate-100">
-              {tab === 'PENDING_REVIEW' && pendingReview.length > 0 && (
+              {tab === 'PENDING_REVIEW' && approvablePendingReview.length > 0 && (
                 <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs">
                   <label className="inline-flex items-center gap-2 text-slate-700 cursor-pointer min-h-[36px]">
                     <input
                       type="checkbox"
                       checked={
-                        pendingReview.length > 0 &&
-                        selectedIds.length === pendingReview.length
+                        approvablePendingReview.length > 0 &&
+                        selectedIds.length === approvablePendingReview.length
                       }
                       onChange={(e) =>
                         setSelectedIds(
-                          e.target.checked ? pendingReview.map((t) => t.id) : []
+                          e.target.checked ? approvablePendingReview.map((t) => t.id) : []
                         )
                       }
                     />
-                    <span>Chọn tất cả ({pendingReview.length})</span>
+                    <span>Chọn duyệt hoàn thành ({approvablePendingReview.length})</span>
                   </label>
                   <span className="text-slate-500 tabular-nums">
                     Đã chọn {selectedIds.length}
@@ -302,6 +308,7 @@ export function MyWorkspaceView({
                   ? projects.find((p) => p.id === task.projectId)
                   : null;
                 const overdue = isTaskOverdue(task);
+                const canBatchSelect = task.status === 'CHO_XAC_NHAN';
                 return (
                   <div
                     key={task.id}
@@ -314,6 +321,7 @@ export function MyWorkspaceView({
                       >
                         <input
                           type="checkbox"
+                          disabled={!canBatchSelect}
                           checked={selectedIds.includes(task.id)}
                           onChange={() => toggleSelect(task.id)}
                           aria-label={`Chọn ${task.code}`}
@@ -333,10 +341,13 @@ export function MyWorkspaceView({
                           <span className="text-slate-300" aria-hidden="true">·</span>
                           <PriorityLabel priority={task.priority} />
                         </div>
-                        <TaskStatusLabel status={task.status} isOverdue={overdue} />
+                        <TaskStatusLabel task={task} />
                       </div>
                       <div className="text-sm font-medium text-slate-900 leading-snug line-clamp-2">
                         {task.title}
+                      </div>
+                      <div className="text-[11px] text-slate-600 line-clamp-1">
+                        {getTaskStatusDetail(task, users)}
                       </div>
                       <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
                         <span className="truncate">
@@ -365,13 +376,14 @@ export function MyWorkspaceView({
                       <th className="py-2.5 pl-4 pr-2 w-10">
                         <input
                           type="checkbox"
+                          disabled={approvablePendingReview.length === 0}
                           checked={
-                            pendingReview.length > 0 &&
-                            selectedIds.length === pendingReview.length
+                            approvablePendingReview.length > 0 &&
+                            selectedIds.length === approvablePendingReview.length
                           }
                           onChange={(e) =>
                             setSelectedIds(
-                              e.target.checked ? pendingReview.map((t) => t.id) : []
+                              e.target.checked ? approvablePendingReview.map((t) => t.id) : []
                             )
                           }
                           aria-label="Chọn tất cả"
@@ -393,6 +405,7 @@ export function MyWorkspaceView({
                       ? projects.find((p) => p.id === task.projectId)
                       : null;
                     const overdue = isTaskOverdue(task);
+                    const canBatchSelect = task.status === 'CHO_XAC_NHAN';
                     return (
                       <tr
                         key={task.id}
@@ -406,6 +419,7 @@ export function MyWorkspaceView({
                           >
                             <input
                               type="checkbox"
+                              disabled={!canBatchSelect}
                               checked={selectedIds.includes(task.id)}
                               onChange={() => toggleSelect(task.id)}
                             />
@@ -428,8 +442,11 @@ export function MyWorkspaceView({
                         <td className="py-2.5 px-4">
                           <PriorityLabel priority={task.priority} />
                         </td>
-                        <td className="py-2.5 px-4">
-                          <TaskStatusLabel status={task.status} isOverdue={overdue} />
+                        <td className="py-2.5 px-4 max-w-[260px]">
+                          <TaskStatusLabel task={task} />
+                          <div className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">
+                            {getTaskStatusDetail(task, users)}
+                          </div>
                         </td>
                         <td
                           className={`py-2.5 px-4 text-right text-xs tabular-nums whitespace-nowrap ${

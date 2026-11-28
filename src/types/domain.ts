@@ -22,6 +22,18 @@ export type TaskStatus =
   | 'CHUA_HOAN_THANH'
   | 'HOAN_THANH'
   | 'TAM_HOAN'
+  | 'HUY_CHO_XAC_NHAN'
+  | 'HUY';
+
+export type EffectiveTaskStatus =
+  | 'CHUA_BAT_DAU'
+  | 'DANG_THUC_HIEN'
+  | 'QUA_HAN'
+  | 'CHO_XAC_NHAN'
+  | 'CHUA_HOAN_THANH'
+  | 'HOAN_THANH'
+  | 'TAM_HOAN'
+  | 'HUY_CHO_XAC_NHAN'
   | 'HUY';
 
 export type SubmissionStatus = 'CHUA_NOP' | 'DA_NOP';
@@ -93,6 +105,12 @@ export interface Project {
   updatedAt?: unknown;
 }
 
+export interface TaskAssignmentPeriod {
+  userId: string;
+  fromDate: string;
+  toDate?: string;
+}
+
 export interface TaskItem {
   id: string;
   code: string;
@@ -107,6 +125,7 @@ export interface TaskItem {
   priority: TaskPriority;
   startDate?: string;
   dueDate?: string;
+  cancelledDate?: string;
   estimatedHours?: number;
   labels?: string[];
   attachments?: string[];
@@ -116,6 +135,7 @@ export interface TaskItem {
   reviewResult: ReviewResult;
   reviewNote?: string;
   isLocked: boolean;
+  assignmentPeriods?: TaskAssignmentPeriod[];
   participantIds: string[];
   departmentId: string;
   createdAt?: unknown;
@@ -184,7 +204,10 @@ export interface SystemConfig {
   reminderMinute: number;
   timezone: string;
   defaultLabels: string[];
+  workingWeekdays?: number[];
   holidays?: string[];
+  extraWorkingDates?: string[];
+  departmentId?: string;
   updatedBy?: string;
   updatedAt?: unknown;
 }
@@ -230,13 +253,26 @@ export const PRIORITY_LABELS: Record<TaskPriority, string> = {
 };
 
 export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
-  MOI: 'Mới',
+  MOI: 'Chưa bắt đầu',
   DANG_THUC_HIEN: 'Đang thực hiện',
-  CHO_XAC_NHAN: 'Chờ xác nhận',
+  CHO_XAC_NHAN: 'Đã nộp - Chờ xác nhận',
   CHUA_HOAN_THANH: 'Chưa hoàn thành',
-  HOAN_THANH: 'Đã hoàn thành',
+  HOAN_THANH: 'Hoàn thành',
   TAM_HOAN: 'Tạm hoãn',
-  HUY: 'Đã hủy',
+  HUY_CHO_XAC_NHAN: 'Huỷ bỏ - Chờ xác nhận',
+  HUY: 'Huỷ bỏ',
+};
+
+export const EFFECTIVE_TASK_STATUS_LABELS: Record<EffectiveTaskStatus, string> = {
+  CHUA_BAT_DAU: 'Chưa bắt đầu',
+  DANG_THUC_HIEN: 'Đang thực hiện',
+  QUA_HAN: 'Quá hạn',
+  CHO_XAC_NHAN: 'Đã nộp - Chờ xác nhận',
+  CHUA_HOAN_THANH: 'Chưa hoàn thành',
+  HOAN_THANH: 'Hoàn thành',
+  TAM_HOAN: 'Tạm hoãn',
+  HUY_CHO_XAC_NHAN: 'Huỷ bỏ - Chờ xác nhận',
+  HUY: 'Huỷ bỏ',
 };
 
 export const SUBMISSION_STATUS_LABELS: Record<SubmissionStatus, string> = {
@@ -246,15 +282,17 @@ export const SUBMISSION_STATUS_LABELS: Record<SubmissionStatus, string> = {
 
 export const REVIEW_RESULT_LABELS: Record<ReviewResult, string> = {
   CHO_XAC_NHAN: 'Chờ xác nhận',
-  DA_HOAN_THANH: 'Đã hoàn thành',
+  DA_HOAN_THANH: 'Hoàn thành',
   CHUA_HOAN_THANH: 'Chưa hoàn thành',
 };
 
-export const KANBAN_COLUMNS: TaskStatus[] = [
-  'MOI',
+export const KANBAN_COLUMNS: EffectiveTaskStatus[] = [
+  'CHUA_BAT_DAU',
   'DANG_THUC_HIEN',
+  'QUA_HAN',
   'CHO_XAC_NHAN',
   'CHUA_HOAN_THANH',
   'HOAN_THANH',
+  'HUY_CHO_XAC_NHAN',
   'TAM_HOAN',
 ];

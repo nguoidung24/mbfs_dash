@@ -34,6 +34,7 @@ import {
   ReviewResult,
   SubmissionStatus,
   SystemConfig,
+  TaskAssignmentPeriod,
   TaskItem,
   TaskPriority,
   TaskStatus,
@@ -62,8 +63,22 @@ import {
   OperationType,
   provisionerAuth,
 } from './firebase';
-import { buildParticipantIds, canManageProjectMembers } from './rbac';
-import { dateStrToNum, getVietnamNowParts } from './time';
+import {
+  buildParticipantIds,
+  canCancelTask,
+  canConfigureWorkCalendar,
+  canManageGroups,
+  canManageProjectMembers,
+  isUserInGroup,
+} from './rbac';
+import {
+  dateStrToNum,
+  DEFAULT_WORKING_WEEKDAYS,
+  formatDisplayDate,
+  getDateStrFromTimestamp,
+  getVietnamNowParts,
+  getWeekdayLabelVi,
+} from './time';
 
 const SESSION_STORAGE_KEY = 'dama2_session';
 const spaceKeyCache = new Map<string, CryptoKey>();
@@ -755,70 +770,85 @@ export async function logTaskAudit(params: {
   }
 }
 
-export async function createOrUpdateTask(params: {
-  existingTask?: TaskItem;
-  input: {
-    title: string;
-    description: string;
-    projectId: string;
-    groupId: string;
-    assigneeIds: string[];
-    reviewerId: string;
-    priority: TaskPriority;
-    startDate: string;
-    dueDate: string;
-    estimatedHours: number;
-    labels: string[];
-    attachments: string[];
-  };
+function buildTaskTitleForUser(baseTitle: string, fullName?: string): string {
+  const clean = baseTitle.trim();
+  if (!fullName) return clean.slice(0, 200);
+  const suffix = `(${fullName})`;
+  if (clean.endsWith(suffix)) return clean.slice(0, 200);
+  return `${clean} ${suffix}`.slice(0, 200);
+}
+
+function getInitialTaskPeriods(task: TaskItem, fallbackDate: string): TaskAssignmentPeriod[] {
+  if (task.assignmentPeriods && task.assignmentPeriods.length > 0) {
+    return task.assignmentPeriods.map((p) => ({ ...p }));
+  }
+  const baseStart = task.startDate || getDateStrFromTimestamp(task.createdAt) || fallbackDate;
+  return [{ userId: task.assigneeId, fromDate: baseStart }];
+}
+
+function buildTransferredPeriods(
+  task: TaskItem,
+  nextAssigneeId: string,
+  transferDate: string
+): TaskAssignmentPeriod[] {
+  const periods = getInitialTaskPeriods(task, transferDate).map((p) => {
+    if (!p.toDate) {
+      return {
+        ...p,
+        toDate: transferDate >= p.fromDate ? transferDate : p.fromDate,
+      };
+    }
+    return p;
+  });
+  periods.push({
+    userId: nextAssigneeId,
+    fromDate: transferDate,
+  });
+  return periods.slice(-30);
+}
+
+export interface CreateNewTasksInput {
+  title: string;
+  description: string;
+  projectId: string;
+  groupId: string;
+  assigneeIds: string[];
+  reviewerId: string;
+  priority: TaskPriority;
+  startDate: string;
+  dueDate: string;
+  estimatedHours: number;
+  labels: string[];
+  attachments: string[];
+}
+
+export async function createNewTasks(params: {
+  input: CreateNewTasksInput;
   actor: UserProfile;
   projects: Project[];
+  groups?: WorkGroup[];
   allUsers: UserProfile[];
   existingTaskCount: number;
-}): Promise<void> {
-  const { input, actor, projects, allUsers, existingTaskCount, existingTask } = params;
+}): Promise<{ message: string }> {
+  const { input, actor, projects, groups = [], allUsers, existingTaskCount } = params;
+  const { dateStr: today } = getVietnamNowParts();
   const selectedProject = input.projectId
     ? projects.find((p) => p.id === input.projectId) || null
     : null;
 
-  if (existingTask) {
-    const assigneeId = input.assigneeIds[0] || existingTask.assigneeId;
-    const participantIds = buildParticipantIds({
-      creatorId: existingTask.creatorId,
-      assigneeId,
-      reviewerId: input.reviewerId || existingTask.reviewerId,
-      groupId: input.groupId,
-      project: selectedProject,
-      allUsers,
+  const uniqueInputAssignees = Array.from(new Set(input.assigneeIds.filter(Boolean)));
+  const targetAssignees = uniqueInputAssignees.length > 0 ? uniqueInputAssignees : [actor.uid];
+
+  if (input.groupId) {
+    const invalidAssignee = targetAssignees.find((uid) => {
+      const u = allUsers.find((usr) => usr.uid === uid);
+      return !isUserInGroup(u, input.groupId, groups);
     });
-    try {
-      await updateDoc(doc(db, 'tasks', existingTask.id), {
-        title: input.title.trim().slice(0, 200),
-        description: input.description.trim().slice(0, 5000),
-        projectId: input.projectId,
-        groupId: input.groupId,
-        assigneeId,
-        reviewerId: input.reviewerId || existingTask.reviewerId,
-        priority: input.priority,
-        startDate: input.startDate,
-        dueDate: input.dueDate,
-        estimatedHours: Number(input.estimatedHours) || 0,
-        labels: input.labels.slice(0, 10),
-        attachments: input.attachments.slice(0, 10),
-        participantIds,
-        updatedAt: serverTimestamp(),
-      });
-      await logTaskAudit({
-        taskId: existingTask.id,
-        actor,
-        action: 'Cập nhật công việc',
-        detail: `Cập nhật thông tin công việc "${input.title.trim()}"`,
-        participantIds,
-      });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `tasks/${existingTask.id}`);
+    if (invalidAssignee) {
+      throw new Error(
+        'Công việc đã phân cho nhóm phụ trách chỉ được giao cho nhân sự thuộc nhóm đó.'
+      );
     }
-    return;
   }
 
   const prefix = selectedProject
@@ -826,7 +856,7 @@ export async function createOrUpdateTask(params: {
     : 'TX';
   let seq = existingTaskCount + 1;
 
-  if (input.assigneeIds.length > 1) {
+  if (targetAssignees.length > 1) {
     const parentId = makeId('tsk');
     const parentCode = `${prefix}-${String(seq).padStart(2, '0')}`;
     seq += 1;
@@ -834,14 +864,14 @@ export async function createOrUpdateTask(params: {
     const parentReviewer = input.reviewerId || actor.uid;
     const parentParticipants = buildParticipantIds({
       creatorId: actor.uid,
-      assigneeId: input.assigneeIds[0],
+      assigneeId: targetAssignees[0],
       reviewerId: parentReviewer,
       groupId: input.groupId,
       project: selectedProject,
       allUsers,
     });
     const mergedParticipants = Array.from(
-      new Set([...parentParticipants, ...input.assigneeIds])
+      new Set([...parentParticipants, ...targetAssignees])
     ).slice(0, 50);
 
     try {
@@ -869,13 +899,14 @@ export async function createOrUpdateTask(params: {
         reviewResult: 'CHO_XAC_NHAN' as ReviewResult,
         reviewNote: '',
         isLocked: false,
+        assignmentPeriods: [{ userId: actor.uid, fromDate: input.startDate || today }],
         participantIds: mergedParticipants,
         departmentId: getActiveSpaceId(),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
 
-      for (const assigneeId of input.assigneeIds) {
+      for (const assigneeId of targetAssignees) {
         const assigneeUser = allUsers.find((u) => u.uid === assigneeId);
         const childId = makeId('tsk');
         const childCode = `${prefix}-${String(seq).padStart(2, '0')}`;
@@ -884,7 +915,7 @@ export async function createOrUpdateTask(params: {
           creatorId: actor.uid,
           assigneeId,
           reviewerId: parentReviewer,
-          groupId: assigneeUser?.groupId || input.groupId,
+          groupId: input.groupId || assigneeUser?.groupId || '',
           project: selectedProject,
           allUsers,
         });
@@ -895,7 +926,7 @@ export async function createOrUpdateTask(params: {
           title: `${input.title.trim()} (${assigneeUser?.fullName || 'Nhân sự'})`.slice(0, 200),
           description: input.description.trim().slice(0, 5000),
           projectId: input.projectId,
-          groupId: assigneeUser?.groupId || input.groupId,
+          groupId: input.groupId || assigneeUser?.groupId || '',
           creatorId: actor.uid,
           assigneeId,
           reviewerId: parentReviewer,
@@ -912,6 +943,7 @@ export async function createOrUpdateTask(params: {
           reviewResult: 'CHO_XAC_NHAN' as ReviewResult,
           reviewNote: '',
           isLocked: false,
+          assignmentPeriods: [{ userId: assigneeId, fromDate: input.startDate || today }],
           participantIds: childParticipants,
           departmentId: getActiveSpaceId(),
           createdAt: serverTimestamp(),
@@ -925,16 +957,18 @@ export async function createOrUpdateTask(params: {
         action: 'Giao việc nhiều người',
         targetType: 'task',
         targetId: parentId,
-        detail: `Tạo công việc ${parentCode} và tách thành ${input.assigneeIds.length} việc con độc lập`,
+        detail: `Tạo công việc ${parentCode} và tách thành ${targetAssignees.length} việc con độc lập`,
         allUsers,
       });
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'tasks/batch');
     }
-    return;
+    return {
+      message: `Đã giao việc và tự tách thành ${targetAssignees.length} việc con độc lập.`,
+    };
   }
 
-  const assigneeId = input.assigneeIds[0] || actor.uid;
+  const assigneeId = targetAssignees[0];
   const isSelfCreate = assigneeId === actor.uid;
   const reviewerId =
     input.reviewerId || (isSelfCreate ? actor.managerId || actor.uid : actor.uid);
@@ -974,6 +1008,7 @@ export async function createOrUpdateTask(params: {
       reviewResult: 'CHO_XAC_NHAN' as ReviewResult,
       reviewNote: '',
       isLocked: false,
+      assignmentPeriods: [{ userId: assigneeId, fromDate: input.startDate || today }],
       participantIds,
       departmentId: getActiveSpaceId(),
       createdAt: serverTimestamp(),
@@ -989,18 +1024,664 @@ export async function createOrUpdateTask(params: {
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `tasks/${taskId}`);
   }
+  return {
+    message: isSelfCreate ? 'Đã tự tạo công việc mới.' : 'Đã giao công việc mới.',
+  };
+}
+
+export interface UpdateExistingTaskInput {
+  title: string;
+  description: string;
+  projectId: string;
+  groupId: string;
+  assigneeIds: string[];
+  reviewerId: string;
+  priority: TaskPriority;
+  startDate: string;
+  dueDate: string;
+  estimatedHours: number;
+  labels: string[];
+  attachments: string[];
+  cancelTask?: boolean;
+  cancelReason?: string;
+}
+
+function getTimestampSeconds(ts: unknown): number {
+  if (!ts) return 0;
+  if (typeof ts === 'object' && ts !== null) {
+    if ('seconds' in ts && typeof (ts as { seconds: unknown }).seconds === 'number') {
+      return (ts as { seconds: number }).seconds;
+    }
+    if ('toDate' in ts && typeof (ts as { toDate: () => Date }).toDate === 'function') {
+      return Math.floor((ts as { toDate: () => Date }).toDate().getTime() / 1000);
+    }
+  }
+  return 0;
+}
+
+export function isCoordinatorParentTask(
+  task: TaskItem,
+  childTasks: TaskItem[]
+): boolean {
+  if (childTasks.length === 0) return false;
+  if (childTasks.some((c) => c.assigneeId === task.assigneeId)) return true;
+  if (task.assigneeId === task.creatorId) {
+    const parentSec = getTimestampSeconds(task.createdAt);
+    if (
+      parentSec > 0 &&
+      childTasks.some((c) => Math.abs(getTimestampSeconds(c.createdAt) - parentSec) <= 5)
+    ) {
+      return true;
+    }
+    if (
+      task.status === 'DANG_THUC_HIEN' &&
+      task.submissionStatus === 'CHUA_NOP' &&
+      childTasks.length >= 2 &&
+      childTasks.every((c) => c.title.includes('(') && c.title.endsWith(')'))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function closeOpenTaskPeriods(
+  task: TaskItem,
+  endDate: string
+): TaskAssignmentPeriod[] {
+  return getInitialTaskPeriods(task, endDate)
+    .map((p) => {
+      if (!p.toDate) {
+        return {
+          ...p,
+          toDate: endDate >= p.fromDate ? endDate : p.fromDate,
+        };
+      }
+      return p;
+    })
+    .slice(-30);
+}
+
+export async function updateExistingTask(params: {
+  existingTask: TaskItem;
+  childTasks?: TaskItem[];
+  input: UpdateExistingTaskInput;
+  actor: UserProfile;
+  projects: Project[];
+  groups?: WorkGroup[];
+  allUsers: UserProfile[];
+  existingTaskCount?: number;
+}): Promise<{ message: string }> {
+  const {
+    existingTask,
+    childTasks = [],
+    input,
+    actor,
+    projects,
+    groups = [],
+    allUsers,
+    existingTaskCount = 0,
+  } = params;
+  const { dateStr: today } = getVietnamNowParts();
+  const selectedProject = input.projectId
+    ? projects.find((p) => p.id === input.projectId) || null
+    : null;
+
+  if (input.cancelTask) {
+    if (!canCancelTask(actor, existingTask, projects, groups)) {
+      throw new Error('Chỉ người tạo, người duyệt hoặc cấp quản lý có quyền hủy công việc.');
+    }
+    const reason = (input.cancelReason || '').trim() || 'Đã hủy công việc khi chỉnh sửa';
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'tasks', existingTask.id), {
+        status: 'HUY' as TaskStatus,
+        cancelledDate: today,
+        reviewNote: reason.slice(0, 1000),
+        isLocked: false,
+        updatedAt: serverTimestamp(),
+      });
+      for (const child of childTasks) {
+        if (child.status !== 'HUY' && child.status !== 'HOAN_THANH' && !child.isLocked) {
+          batch.update(doc(db, 'tasks', child.id), {
+            status: 'HUY' as TaskStatus,
+            cancelledDate: today,
+            reviewNote: reason.slice(0, 1000),
+            isLocked: false,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+      await batch.commit();
+      await logTaskAudit({
+        taskId: existingTask.id,
+        actor,
+        action: 'Hủy công việc',
+        detail: `Hủy công việc (tính thống kê đến ${formatDisplayDate(today)}): ${reason}`,
+        participantIds: existingTask.participantIds,
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `tasks/${existingTask.id}`);
+    }
+    return {
+      message: `Đã hủy công việc (vẫn thống kê tính việc đến ${formatDisplayDate(today)}).`,
+    };
+  }
+
+  const effectiveReviewer = input.reviewerId || existingTask.reviewerId;
+  const targetAssignees = Array.from(
+    new Set(
+      (input.assigneeIds && input.assigneeIds.length > 0
+        ? input.assigneeIds
+        : [existingTask.assigneeId]
+      ).filter(Boolean)
+    )
+  );
+
+  if (input.groupId) {
+    const invalidAssignee = targetAssignees.find((uid) => {
+      const u = allUsers.find((usr) => usr.uid === uid);
+      return !isUserInGroup(u, input.groupId, groups);
+    });
+    if (invalidAssignee) {
+      throw new Error(
+        'Công việc đã phân cho nhóm phụ trách chỉ được giao cho nhân sự thuộc nhóm đó.'
+      );
+    }
+  }
+
+  const prefix = selectedProject
+    ? selectedProject.code.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()
+    : 'TX';
+  let seq = Math.max(existingTaskCount, 0) + 1;
+  const newDueDate =
+    input.dueDate && input.dueDate >= today ? input.dueDate : input.dueDate || today;
+
+  // Case A: Task already has linked child tasks
+  if (childTasks.length > 0) {
+    const coordinatorParent = isCoordinatorParentTask(existingTask, childTasks);
+    const activeChildren = childTasks.filter((c) => c.status !== 'HUY');
+    const lockedChildren = activeChildren.filter(
+      (c) => c.status === 'HOAN_THANH' || c.isLocked
+    );
+    const mutableChildren = activeChildren.filter(
+      (c) => c.status !== 'HOAN_THANH' && !c.isLocked
+    );
+
+    const activeChildByAssignee = new Map<string, TaskItem>();
+    for (const child of activeChildren) {
+      if (!activeChildByAssignee.has(child.assigneeId)) {
+        activeChildByAssignee.set(child.assigneeId, child);
+      }
+    }
+
+    const parentIsWorker = !coordinatorParent && existingTask.status !== 'HUY';
+    const existingWorkerOnParent = parentIsWorker ? existingTask.assigneeId : '';
+    const keepParentWorker =
+      parentIsWorker && targetAssignees.includes(existingWorkerOnParent);
+
+    const existingActiveAssignees = new Set<string>(
+      activeChildren.map((c) => c.assigneeId)
+    );
+    if (parentIsWorker) {
+      existingActiveAssignees.add(existingTask.assigneeId);
+    }
+
+    const addedAssignees = targetAssignees.filter(
+      (uid) => !existingActiveAssignees.has(uid)
+    );
+    const removedMutableChildren = mutableChildren.filter(
+      (c) => !targetAssignees.includes(c.assigneeId)
+    );
+    const keptMutableChildren = mutableChildren.filter((c) =>
+      targetAssignees.includes(c.assigneeId)
+    );
+
+    const transferParentWorkerTo =
+      parentIsWorker && !keepParentWorker && addedAssignees.length > 0
+        ? addedAssignees[0]
+        : '';
+    const extraAddedAssignees = transferParentWorkerTo
+      ? addedAssignees.slice(1)
+      : addedAssignees;
+
+    try {
+      const batch = writeBatch(db);
+      const allInvolvedIds = new Set<string>([
+        existingTask.creatorId,
+        effectiveReviewer,
+        ...existingTask.participantIds,
+        ...targetAssignees,
+      ]);
+
+      // 1. Update kept active mutable child tasks
+      for (const child of keptMutableChildren) {
+        const u = allUsers.find((usr) => usr.uid === child.assigneeId);
+        const childPart = buildParticipantIds({
+          creatorId: child.creatorId,
+          assigneeId: child.assigneeId,
+          reviewerId: effectiveReviewer,
+          groupId: input.groupId || child.groupId,
+          project: selectedProject,
+          allUsers,
+          extraIds: child.assignmentPeriods?.map((p) => p.userId),
+        });
+        childPart.forEach((id) => allInvolvedIds.add(id));
+        batch.update(doc(db, 'tasks', child.id), {
+          title: buildTaskTitleForUser(input.title, u?.fullName),
+          description: input.description.trim().slice(0, 5000),
+          projectId: input.projectId,
+          groupId: input.groupId || child.groupId,
+          reviewerId: effectiveReviewer,
+          priority: input.priority,
+          dueDate: input.dueDate,
+          estimatedHours: Number(input.estimatedHours) || 0,
+          labels: input.labels.slice(0, 10),
+          attachments: input.attachments.slice(0, 10),
+          participantIds: childPart,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      // 2. End removed mutable child tasks on today (preserve stats up to today)
+      for (const removedChild of removedMutableChildren) {
+        const closedPeriods = closeOpenTaskPeriods(removedChild, today);
+        const childPart = buildParticipantIds({
+          creatorId: removedChild.creatorId,
+          assigneeId: removedChild.assigneeId,
+          reviewerId: effectiveReviewer,
+          groupId: removedChild.groupId,
+          project: selectedProject,
+          allUsers,
+          extraIds: closedPeriods.map((p) => p.userId),
+        });
+        childPart.forEach((id) => allInvolvedIds.add(id));
+        batch.update(doc(db, 'tasks', removedChild.id), {
+          status: 'HUY' as TaskStatus,
+          cancelledDate: today,
+          assignmentPeriods: closedPeriods,
+          reviewNote: `Đã điều chỉnh / chuyển người phụ trách ngày ${formatDisplayDate(today)}`,
+          isLocked: false,
+          participantIds: childPart,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      // 3. Create child tasks for newly added assignees starting today
+      for (const addedUid of extraAddedAssignees) {
+        const u = allUsers.find((usr) => usr.uid === addedUid);
+        const childId = makeId('tsk');
+        const childCode = `${prefix}-${String(seq).padStart(2, '0')}`;
+        seq += 1;
+        const childPart = buildParticipantIds({
+          creatorId: actor.uid,
+          assigneeId: addedUid,
+          reviewerId: effectiveReviewer,
+          groupId: input.groupId || u?.groupId || '',
+          project: selectedProject,
+          allUsers,
+        });
+        childPart.forEach((id) => allInvolvedIds.add(id));
+        batch.set(doc(db, 'tasks', childId), {
+          id: childId,
+          code: childCode,
+          title: buildTaskTitleForUser(input.title, u?.fullName),
+          description: input.description.trim().slice(0, 5000),
+          projectId: input.projectId,
+          groupId: input.groupId || u?.groupId || '',
+          creatorId: actor.uid,
+          assigneeId: addedUid,
+          reviewerId: effectiveReviewer,
+          parentTaskId: existingTask.id,
+          priority: input.priority,
+          startDate: today,
+          dueDate: newDueDate,
+          estimatedHours: Number(input.estimatedHours) || 0,
+          labels: input.labels.slice(0, 10),
+          attachments: input.attachments.slice(0, 10),
+          status: 'MOI' as TaskStatus,
+          submissionStatus: 'CHUA_NOP' as SubmissionStatus,
+          submissionNote: '',
+          reviewResult: 'CHO_XAC_NHAN' as ReviewResult,
+          reviewNote: '',
+          isLocked: false,
+          assignmentPeriods: [{ userId: addedUid, fromDate: today }],
+          participantIds: childPart,
+          departmentId: getActiveSpaceId(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      // 4. Update parent / main task
+      for (const lc of lockedChildren) {
+        lc.participantIds.forEach((id) => allInvolvedIds.add(id));
+      }
+      const nextParentPeriods = transferParentWorkerTo
+        ? buildTransferredPeriods(existingTask, transferParentWorkerTo, today)
+        : parentIsWorker && !keepParentWorker
+        ? closeOpenTaskPeriods(existingTask, today)
+        : getInitialTaskPeriods(existingTask, input.startDate || today).slice(-30);
+
+      const parentParticipants = buildParticipantIds({
+        creatorId: existingTask.creatorId,
+        assigneeId: transferParentWorkerTo || existingTask.assigneeId,
+        reviewerId: effectiveReviewer,
+        groupId: input.groupId,
+        project: selectedProject,
+        allUsers,
+        extraIds: [
+          ...Array.from(allInvolvedIds),
+          ...nextParentPeriods.map((p) => p.userId),
+        ],
+      });
+
+      const parentUpdatePayload: Record<string, unknown> = {
+        title: input.title.trim().slice(0, 200),
+        description: input.description.trim().slice(0, 5000),
+        projectId: input.projectId,
+        groupId: input.groupId,
+        reviewerId: effectiveReviewer,
+        priority: input.priority,
+        startDate: input.startDate,
+        dueDate: input.dueDate,
+        estimatedHours: Number(input.estimatedHours) || 0,
+        labels: input.labels.slice(0, 10),
+        attachments: input.attachments.slice(0, 10),
+        assignmentPeriods: nextParentPeriods,
+        participantIds: parentParticipants,
+        updatedAt: serverTimestamp(),
+      };
+
+      if (transferParentWorkerTo) {
+        parentUpdatePayload.assigneeId = transferParentWorkerTo;
+        if (existingTask.status === 'CHO_XAC_NHAN') {
+          parentUpdatePayload.status = 'DANG_THUC_HIEN';
+          parentUpdatePayload.submissionStatus = 'CHUA_NOP';
+        }
+      } else if (parentIsWorker && !keepParentWorker) {
+        parentUpdatePayload.status = 'HUY';
+        parentUpdatePayload.cancelledDate = today;
+        parentUpdatePayload.reviewNote = `Đã điều chỉnh / chuyển người phụ trách ngày ${formatDisplayDate(today)}`;
+      }
+
+      batch.update(doc(db, 'tasks', existingTask.id), parentUpdatePayload);
+      await batch.commit();
+
+      const removedNames = [
+        ...(parentIsWorker && !keepParentWorker
+          ? [allUsers.find((u) => u.uid === existingTask.assigneeId)?.fullName || existingTask.assigneeId]
+          : []),
+        ...removedMutableChildren.map(
+          (c) => allUsers.find((u) => u.uid === c.assigneeId)?.fullName || c.assigneeId
+        ),
+      ];
+      const addedNames = addedAssignees.map(
+        (uid) => allUsers.find((u) => u.uid === uid)?.fullName || uid
+      );
+
+      await logTaskAudit({
+        taskId: existingTask.id,
+        actor,
+        action:
+          addedNames.length > 0 || removedNames.length > 0
+            ? 'Điều chỉnh người thực hiện'
+            : 'Cập nhật công việc',
+        detail:
+          addedNames.length > 0 || removedNames.length > 0
+            ? `Cập nhật "${input.title.trim()}"${
+                addedNames.length > 0
+                  ? ` · Giao thêm từ ${formatDisplayDate(today)}: ${addedNames.join(', ')}`
+                  : ''
+              }${
+                removedNames.length > 0
+                  ? ` · Kết thúc giai đoạn đến ${formatDisplayDate(today)}: ${removedNames.join(', ')}`
+                  : ''
+              }`
+            : `Cập nhật thông tin công việc "${input.title.trim()}"`,
+        participantIds: parentParticipants,
+      });
+
+      if (addedNames.length > 0 || removedNames.length > 0) {
+        return {
+          message: `Đã cập nhật công việc và điều chỉnh nhân sự (thống kê tính từ ${formatDisplayDate(today)}).`,
+        };
+      }
+      return { message: 'Đã cập nhật thông tin công việc.' };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `tasks/${existingTask.id}`);
+    }
+  }
+
+  // Case B: Single existing task (no child tasks yet)
+  const oldAssigneeId = existingTask.assigneeId;
+  const oldName = allUsers.find((u) => u.uid === oldAssigneeId)?.fullName || oldAssigneeId;
+  const keepsOld = targetAssignees.includes(oldAssigneeId);
+
+  // Sub-case B1: Single assignee (same or 1-to-1 transfer)
+  if (targetAssignees.length === 1) {
+    const targetAssigneeId = targetAssignees[0];
+    const isReassigned = targetAssigneeId !== oldAssigneeId;
+    const nextPeriods = isReassigned
+      ? buildTransferredPeriods(existingTask, targetAssigneeId, today)
+      : getInitialTaskPeriods(existingTask, input.startDate || today).slice(-30);
+
+    const participantIds = buildParticipantIds({
+      creatorId: existingTask.creatorId,
+      assigneeId: targetAssigneeId,
+      reviewerId: effectiveReviewer,
+      groupId: input.groupId,
+      project: selectedProject,
+      allUsers,
+      extraIds: [oldAssigneeId, ...nextPeriods.map((p) => p.userId)],
+    });
+
+    try {
+      await updateDoc(doc(db, 'tasks', existingTask.id), {
+        title: input.title.trim().slice(0, 200),
+        description: input.description.trim().slice(0, 5000),
+        projectId: input.projectId,
+        groupId: input.groupId,
+        assigneeId: targetAssigneeId,
+        reviewerId: effectiveReviewer,
+        priority: input.priority,
+        startDate: input.startDate,
+        dueDate: input.dueDate,
+        estimatedHours: Number(input.estimatedHours) || 0,
+        labels: input.labels.slice(0, 10),
+        attachments: input.attachments.slice(0, 10),
+        status:
+          isReassigned && existingTask.status === 'CHO_XAC_NHAN'
+            ? ('DANG_THUC_HIEN' as TaskStatus)
+            : existingTask.status,
+        submissionStatus:
+          isReassigned && existingTask.status === 'CHO_XAC_NHAN'
+            ? ('CHUA_NOP' as SubmissionStatus)
+            : existingTask.submissionStatus,
+        assignmentPeriods: nextPeriods,
+        participantIds,
+        updatedAt: serverTimestamp(),
+      });
+
+      const newName = allUsers.find((u) => u.uid === targetAssigneeId)?.fullName || targetAssigneeId;
+      await logTaskAudit({
+        taskId: existingTask.id,
+        actor,
+        action: isReassigned ? 'Chuyển giao người thực hiện' : 'Cập nhật công việc',
+        detail: isReassigned
+          ? `Chuyển từ ${oldName} sang ${newName} (${oldName} vẫn tính thống kê đến ${formatDisplayDate(today)}; ${newName} từ ${formatDisplayDate(today)})`
+          : `Cập nhật thông tin công việc "${input.title.trim()}"`,
+        participantIds,
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `tasks/${existingTask.id}`);
+    }
+
+    if (isReassigned) {
+      return {
+        message: `Đã đổi người thực hiện (${oldName} vẫn được thống kê đến ${formatDisplayDate(today)}).`,
+      };
+    }
+    return { message: 'Đã cập nhật thông tin công việc.' };
+  }
+
+  // Sub-case B2: Multiple assignees selected from a single task
+  // - If oldAssigneeId is kept: oldAssigneeId continues uninterrupted on existingTask,
+  //   and additional assignees receive new linked child tasks starting today.
+  // - If oldAssigneeId is NOT kept: existingTask transfers from oldAssigneeId -> targetAssignees[0]
+  //   on today, and targetAssignees.slice(1) receive new linked child tasks starting today.
+  const primaryNextAssignee = keepsOld ? oldAssigneeId : targetAssignees[0];
+  const addedAssignees = keepsOld
+    ? targetAssignees.filter((uid) => uid !== oldAssigneeId)
+    : targetAssignees.slice(1);
+  const linkParentId = existingTask.parentTaskId || existingTask.id;
+
+  const nextPeriods = keepsOld
+    ? getInitialTaskPeriods(existingTask, input.startDate || today).slice(-30)
+    : buildTransferredPeriods(existingTask, primaryNextAssignee, today);
+
+  const primaryParticipants = buildParticipantIds({
+    creatorId: existingTask.creatorId,
+    assigneeId: primaryNextAssignee,
+    reviewerId: effectiveReviewer,
+    groupId: input.groupId,
+    project: selectedProject,
+    allUsers,
+    extraIds: [oldAssigneeId, ...targetAssignees, ...nextPeriods.map((p) => p.userId)],
+  });
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'tasks', existingTask.id), {
+      title: input.title.trim().slice(0, 200),
+      description: input.description.trim().slice(0, 5000),
+      projectId: input.projectId,
+      groupId: input.groupId,
+      assigneeId: primaryNextAssignee,
+      reviewerId: effectiveReviewer,
+      priority: input.priority,
+      startDate: input.startDate,
+      dueDate: input.dueDate,
+      estimatedHours: Number(input.estimatedHours) || 0,
+      labels: input.labels.slice(0, 10),
+      attachments: input.attachments.slice(0, 10),
+      status:
+        !keepsOld && existingTask.status === 'CHO_XAC_NHAN'
+          ? ('DANG_THUC_HIEN' as TaskStatus)
+          : existingTask.status,
+      submissionStatus:
+        !keepsOld && existingTask.status === 'CHO_XAC_NHAN'
+          ? ('CHUA_NOP' as SubmissionStatus)
+          : existingTask.submissionStatus,
+      assignmentPeriods: nextPeriods,
+      participantIds: primaryParticipants,
+      updatedAt: serverTimestamp(),
+    });
+
+    for (const addedUid of addedAssignees) {
+      const addedUser = allUsers.find((u) => u.uid === addedUid);
+      const childId = makeId('tsk');
+      const childCode = `${prefix}-${String(seq).padStart(2, '0')}`;
+      seq += 1;
+      const childPart = buildParticipantIds({
+        creatorId: actor.uid,
+        assigneeId: addedUid,
+        reviewerId: effectiveReviewer,
+        groupId: input.groupId || addedUser?.groupId || '',
+        project: selectedProject,
+        allUsers,
+      });
+      batch.set(doc(db, 'tasks', childId), {
+        id: childId,
+        code: childCode,
+        title: buildTaskTitleForUser(input.title, addedUser?.fullName),
+        description: input.description.trim().slice(0, 5000),
+        projectId: input.projectId,
+        groupId: input.groupId || addedUser?.groupId || '',
+        creatorId: actor.uid,
+        assigneeId: addedUid,
+        reviewerId: effectiveReviewer,
+        parentTaskId: linkParentId,
+        priority: input.priority,
+        startDate: today,
+        dueDate: newDueDate,
+        estimatedHours: Number(input.estimatedHours) || 0,
+        labels: input.labels.slice(0, 10),
+        attachments: input.attachments.slice(0, 10),
+        status: 'MOI' as TaskStatus,
+        submissionStatus: 'CHUA_NOP' as SubmissionStatus,
+        submissionNote: '',
+        reviewResult: 'CHO_XAC_NHAN' as ReviewResult,
+        reviewNote: '',
+        isLocked: false,
+        assignmentPeriods: [{ userId: addedUid, fromDate: today }],
+        participantIds: childPart,
+        departmentId: getActiveSpaceId(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+
+    const addedNames = (keepsOld ? addedAssignees : targetAssignees)
+      .map((uid) => allUsers.find((u) => u.uid === uid)?.fullName || uid)
+      .join(', ');
+
+    await logTaskAudit({
+      taskId: existingTask.id,
+      actor,
+      action: keepsOld ? 'Giao thêm người thực hiện' : 'Chuyển giao cho nhiều người',
+      detail: keepsOld
+        ? `${oldName} tiếp tục thực hiện; giao thêm cho ${addedNames} tính từ ${formatDisplayDate(today)}`
+        : `${oldName} thống kê đến ${formatDisplayDate(today)}; chuyển sang giao cho ${addedNames} từ ${formatDisplayDate(today)}`,
+      participantIds: primaryParticipants,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `tasks/${existingTask.id}`);
+  }
+
+  return {
+    message: keepsOld
+      ? `Đã giao thêm ${addedAssignees.length} người thực hiện tính từ ${formatDisplayDate(today)}.`
+      : `Đã chuyển giao công việc cho ${targetAssignees.length} người mới (${oldName} vẫn được thống kê đến ${formatDisplayDate(today)}).`,
+  };
 }
 
 export async function updateTaskProgressOrSubmit(params: {
   task: TaskItem;
   actor: UserProfile;
-  nextStatus: 'MOI' | 'DANG_THUC_HIEN' | 'CHO_XAC_NHAN' | 'TAM_HOAN';
+  nextStatus: 'MOI' | 'DANG_THUC_HIEN' | 'CHO_XAC_NHAN' | 'TAM_HOAN' | 'HUY_CHO_XAC_NHAN';
   submissionNote?: string;
+  cancelNote?: string;
   attachments?: string[];
 }): Promise<void> {
-  const { task, actor, nextStatus, submissionNote, attachments } = params;
+  const { task, actor, nextStatus, submissionNote, cancelNote, attachments } = params;
   const isSubmitting = nextStatus === 'CHO_XAC_NHAN';
+  const isRequestingCancel = nextStatus === 'HUY_CHO_XAC_NHAN';
+
   try {
+    if (isRequestingCancel) {
+      const reason = (cancelNote || submissionNote || '').trim();
+      if (reason.length < 3) {
+        throw new Error('Vui lòng nhập lý do đề nghị hủy bỏ (tối thiểu 3 ký tự).');
+      }
+      await updateDoc(doc(db, 'tasks', task.id), {
+        status: 'HUY_CHO_XAC_NHAN',
+        reviewNote: reason.slice(0, 1000),
+        attachments: attachments ? attachments.slice(0, 10) : task.attachments || [],
+        updatedAt: serverTimestamp(),
+      });
+      await logTaskAudit({
+        taskId: task.id,
+        actor,
+        action: 'Đề nghị hủy bỏ',
+        detail: `Đề nghị hủy bỏ công việc — Lý do: ${reason}`,
+        participantIds: task.participantIds,
+      });
+      return;
+    }
+
     await updateDoc(doc(db, 'tasks', task.id), {
       status: nextStatus,
       submissionStatus: isSubmitting ? 'DA_NOP' : task.submissionStatus,
@@ -1020,6 +1701,9 @@ export async function updateTaskProgressOrSubmit(params: {
       participantIds: task.participantIds,
     });
   } catch (error) {
+    if (error instanceof Error && error.message.includes('Vui lòng nhập lý do')) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.UPDATE, `tasks/${task.id}`);
   }
 }
@@ -1027,7 +1711,7 @@ export async function updateTaskProgressOrSubmit(params: {
 export async function reviewTaskDecision(params: {
   task: TaskItem;
   actor: UserProfile;
-  decision: 'APPROVE' | 'REJECT' | 'CANCEL' | 'REOPEN';
+  decision: 'APPROVE' | 'REJECT' | 'CANCEL' | 'REJECT_CANCEL' | 'REOPEN';
   note?: string;
 }): Promise<void> {
   const { task, actor, decision, note } = params;
@@ -1090,18 +1774,43 @@ export async function reviewTaskDecision(params: {
         detail: `Mở lại công việc đã khóa — Lý do: ${reason}`,
         participantIds: task.participantIds,
       });
-    } else if (decision === 'CANCEL') {
+    } else if (decision === 'REJECT_CANCEL') {
+      const reason = (note || '').trim();
+      if (reason.length < 3) {
+        throw new Error('Vui lòng nhập lý do từ chối hủy (tối thiểu 3 ký tự).');
+      }
       await updateDoc(doc(db, 'tasks', task.id), {
-        status: 'HUY',
-        reviewNote: (note || 'Đã hủy công việc').slice(0, 1000),
+        status: 'DANG_THUC_HIEN',
+        reviewNote: `Từ chối hủy: ${reason}`.slice(0, 1000),
         isLocked: false,
         updatedAt: serverTimestamp(),
       });
       await logTaskAudit({
         taskId: task.id,
         actor,
-        action: 'Hủy công việc',
-        detail: note?.trim() || 'Đã hủy công việc',
+        action: 'Từ chối yêu cầu hủy',
+        detail: `Tiếp tục thực hiện — Lý do từ chối hủy: ${reason}`,
+        participantIds: task.participantIds,
+      });
+    } else if (decision === 'CANCEL') {
+      const { dateStr: cancelDate } = getVietnamNowParts();
+      const cancelNote = (
+        note?.trim() ||
+        (task.status === 'HUY_CHO_XAC_NHAN' ? task.reviewNote : '') ||
+        'Đã hủy công việc'
+      ).slice(0, 1000);
+      await updateDoc(doc(db, 'tasks', task.id), {
+        status: 'HUY',
+        cancelledDate: cancelDate,
+        reviewNote: cancelNote,
+        isLocked: false,
+        updatedAt: serverTimestamp(),
+      });
+      await logTaskAudit({
+        taskId: task.id,
+        actor,
+        action: task.status === 'HUY_CHO_XAC_NHAN' ? 'Xác nhận hủy bỏ' : 'Hủy công việc',
+        detail: `${cancelNote} (tính thống kê đến ${formatDisplayDate(cancelDate)})`,
         participantIds: task.participantIds,
       });
     }
@@ -1981,72 +2690,231 @@ export async function createGroupByAdmin(params: {
   name: string;
   description: string;
   leaderId: string;
+  memberUids?: string[];
   allUsers: UserProfile[];
   actor: UserProfile;
 }): Promise<void> {
-  const { code, name, description, leaderId, allUsers, actor } = params;
+  const { code, name, description, leaderId, memberUids, allUsers, actor } = params;
+  if (!canManageGroups(actor)) {
+    throw new Error('Chỉ Quản trị hệ thống hoặc Trưởng phòng mới có quyền tạo nhóm việc.');
+  }
+  const cleanCode = code.trim().toUpperCase().slice(0, 32);
+  const cleanName = name.trim().slice(0, 120);
+  if (!cleanCode || !cleanName) {
+    throw new Error('Vui lòng nhập đầy đủ mã nhóm và tên nhóm.');
+  }
+
   const id = makeId('grp');
-  const memberUids = Array.from(
-    new Set([...allUsers.map((u) => u.uid), ...(leaderId ? [leaderId] : [])])
+  const activeUidSet = new Set(allUsers.filter((u) => u.isActive).map((u) => u.uid));
+  const cleanMemberUids = Array.from(
+    new Set([
+      ...(memberUids || []).filter((uid) => activeUidSet.has(uid)),
+      ...(leaderId && activeUidSet.has(leaderId) ? [leaderId] : []),
+    ])
   ).slice(0, 50);
 
   try {
     await setDoc(doc(db, 'groups', id), {
       id,
-      code: code.trim().toUpperCase().slice(0, 32),
-      name: name.trim().slice(0, 120),
+      code: cleanCode,
+      name: cleanName,
       description: description.trim().slice(0, 500),
       leaderId: leaderId || '',
-      memberUids,
+      memberUids: cleanMemberUids,
       departmentId: getActiveSpaceId(),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    await logSystemAudit({
-      actor,
-      action: 'Tạo nhóm việc',
-      targetType: 'group',
-      targetId: id,
-      detail: `Tạo nhóm ${code.trim().toUpperCase()}: ${name.trim()}`,
-      allUsers,
-    });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `groups/${id}`);
   }
+
+  if (cleanMemberUids.length > 0) {
+    for (const uid of cleanMemberUids) {
+      try {
+        await updateDoc(doc(db, 'users', uid), {
+          groupId: id,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        try {
+          await deleteDoc(doc(db, 'groups', id));
+        } catch {
+          // ignore cleanup failure
+        }
+        handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+      }
+    }
+  }
+
+  await logSystemAudit({
+    actor,
+    action: 'Tạo nhóm việc',
+    targetType: 'group',
+    targetId: id,
+    detail: `Tạo nhóm ${cleanCode}: ${cleanName} (${cleanMemberUids.length} thành viên)`,
+    allUsers,
+  });
 }
 
 export async function saveGroupByAdmin(params: {
   group: WorkGroup;
+  code?: string;
   name: string;
   description: string;
   leaderId: string;
+  memberUids?: string[];
   allUsers: UserProfile[];
   actor: UserProfile;
 }): Promise<void> {
-  const { group, name, description, leaderId, allUsers, actor } = params;
-  const memberUids = Array.from(
-    new Set([...allUsers.map((u) => u.uid), ...(leaderId ? [leaderId] : [])])
+  const { group, code, name, description, leaderId, memberUids, allUsers, actor } = params;
+  if (!canManageGroups(actor)) {
+    throw new Error('Chỉ Quản trị hệ thống hoặc Trưởng phòng mới có quyền sửa nhóm việc.');
+  }
+  const cleanCode = (code ?? group.code).trim().toUpperCase().slice(0, 32);
+  const cleanName = name.trim().slice(0, 120);
+  if (!cleanCode || !cleanName) {
+    throw new Error('Vui lòng nhập đầy đủ mã nhóm và tên nhóm.');
+  }
+
+  const activeUidSet = new Set(allUsers.filter((u) => u.isActive).map((u) => u.uid));
+  const baseMembers =
+    memberUids !== undefined
+      ? memberUids.filter((uid) => activeUidSet.has(uid))
+      : allUsers.filter((u) => u.groupId === group.id && u.isActive).map((u) => u.uid);
+
+  const cleanMemberUids = Array.from(
+    new Set([
+      ...baseMembers,
+      ...(leaderId && activeUidSet.has(leaderId) ? [leaderId] : []),
+    ])
   ).slice(0, 50);
+
+  const nextMemberSet = new Set(cleanMemberUids);
 
   try {
     await updateDoc(doc(db, 'groups', group.id), {
-      name: name.trim().slice(0, 120),
+      code: cleanCode,
+      name: cleanName,
       description: description.trim().slice(0, 500),
       leaderId: leaderId || '',
-      memberUids,
+      memberUids: cleanMemberUids,
       updatedAt: serverTimestamp(),
-    });
-    await logSystemAudit({
-      actor,
-      action: 'Cập nhật nhóm việc',
-      targetType: 'group',
-      targetId: group.id,
-      detail: `Cập nhật nhóm ${group.code}: ${name.trim()}`,
-      allUsers,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `groups/${group.id}`);
   }
+
+  for (const u of allUsers) {
+    if (nextMemberSet.has(u.uid) && u.groupId !== group.id) {
+      try {
+        await updateDoc(doc(db, 'users', u.uid), {
+          groupId: group.id,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `users/${u.uid}`);
+      }
+    } else if (!nextMemberSet.has(u.uid) && u.groupId === group.id) {
+      try {
+        await updateDoc(doc(db, 'users', u.uid), {
+          groupId: '',
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `users/${u.uid}`);
+      }
+    }
+  }
+
+  await logSystemAudit({
+    actor,
+    action: 'Cập nhật nhóm việc',
+    targetType: 'group',
+    targetId: group.id,
+    detail: `Cập nhật nhóm ${cleanCode}: ${cleanName} (${cleanMemberUids.length} thành viên)`,
+    allUsers,
+  });
+}
+
+export async function deleteGroupByAdmin(params: {
+  group: WorkGroup;
+  allUsers: UserProfile[];
+  actor: UserProfile;
+}): Promise<void> {
+  const { group, allUsers, actor } = params;
+  if (!canManageGroups(actor)) {
+    throw new Error('Chỉ Quản trị hệ thống hoặc Trưởng phòng mới có quyền xóa nhóm việc.');
+  }
+
+  const affectedUsers = allUsers.filter((u) => u.groupId === group.id);
+  for (const u of affectedUsers) {
+    try {
+      await updateDoc(doc(db, 'users', u.uid), {
+        groupId: '',
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `users/${u.uid}`);
+    }
+  }
+
+  try {
+    await deleteDoc(doc(db, 'groups', group.id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `groups/${group.id}`);
+  }
+
+  await logSystemAudit({
+    actor,
+    action: 'Xóa nhóm việc',
+    targetType: 'group',
+    targetId: group.id,
+    detail: `Xóa nhóm ${group.code}: ${group.name}${
+      affectedUsers.length > 0 ? ` (gỡ nhóm cho ${affectedUsers.length} nhân sự)` : ''
+    }`,
+    allUsers,
+  });
+}
+
+function sanitizeWorkCalendarPayload(input: {
+  workingWeekdays?: number[];
+  holidays?: string[];
+  extraWorkingDates?: string[];
+}): {
+  workingWeekdays: number[];
+  holidays: string[];
+  extraWorkingDates: string[];
+} {
+  const workingWeekdays = Array.from(
+    new Set(
+      (input.workingWeekdays !== undefined
+        ? input.workingWeekdays
+        : DEFAULT_WORKING_WEEKDAYS
+      )
+        .map((n) => Number(n))
+        .filter((n) => Number.isInteger(n) && n >= 1 && n <= 7)
+    )
+  ).sort((a, b) => a - b);
+
+  const isIsoDate = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d);
+  const holidays = Array.from(
+    new Set((input.holidays || []).map((d) => d.trim()).filter(isIsoDate))
+  )
+    .sort()
+    .slice(0, 120);
+  const holidaySet = new Set(holidays);
+  const extraWorkingDates = Array.from(
+    new Set(
+      (input.extraWorkingDates || [])
+        .map((d) => d.trim())
+        .filter((d) => isIsoDate(d) && !holidaySet.has(d))
+    )
+  )
+    .sort()
+    .slice(0, 120);
+
+  return { workingWeekdays, holidays, extraWorkingDates };
 }
 
 export async function saveSystemConfigByAdmin(params: {
@@ -2057,6 +2925,11 @@ export async function saveSystemConfigByAdmin(params: {
   const { config, actor, allUsers } = params;
   const spaceId = getActiveSpaceId();
   const cfgId = getSystemConfigDocId();
+  const calendar = sanitizeWorkCalendarPayload({
+    workingWeekdays: config.workingWeekdays,
+    holidays: config.holidays,
+    extraWorkingDates: config.extraWorkingDates,
+  });
   try {
     await setDoc(doc(db, 'systemConfigs', cfgId), {
       lockHour: Number(config.lockHour),
@@ -2065,7 +2938,9 @@ export async function saveSystemConfigByAdmin(params: {
       reminderMinute: Number(config.reminderMinute),
       timezone: 'Asia/Ho_Chi_Minh',
       defaultLabels: config.defaultLabels.slice(0, 30),
-      holidays: (config.holidays || []).slice(0, 50),
+      workingWeekdays: calendar.workingWeekdays,
+      holidays: calendar.holidays,
+      extraWorkingDates: calendar.extraWorkingDates,
       departmentId: spaceId,
       updatedBy: actor.uid,
       updatedAt: serverTimestamp(),
@@ -2076,6 +2951,78 @@ export async function saveSystemConfigByAdmin(params: {
       targetType: 'systemConfig',
       targetId: cfgId,
       detail: `Giờ khóa ngày: ${config.lockHour}:${String(config.lockMinute).padStart(2, '0')} UTC+7`,
+      allUsers,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `systemConfigs/${cfgId}`);
+  }
+}
+
+export async function saveWorkCalendarConfig(params: {
+  workingWeekdays: number[];
+  holidays: string[];
+  extraWorkingDates: string[];
+  actor: UserProfile;
+  allUsers: UserProfile[];
+}): Promise<void> {
+  const { actor, allUsers } = params;
+  if (!canConfigureWorkCalendar(actor)) {
+    throw new Error('Chỉ Trưởng phòng hoặc Quản trị hệ thống mới có quyền cấu hình ngày làm việc & ngày nghỉ.');
+  }
+
+  const spaceId = getActiveSpaceId();
+  const cfgId = getSystemConfigDocId();
+  const calendar = sanitizeWorkCalendarPayload({
+    workingWeekdays: params.workingWeekdays,
+    holidays: params.holidays,
+    extraWorkingDates: params.extraWorkingDates,
+  });
+
+  try {
+    const cfgRef = doc(db, 'systemConfigs', cfgId);
+    const snap = await getDocFromServer(cfgRef);
+    if (snap.exists()) {
+      await updateDoc(cfgRef, {
+        workingWeekdays: calendar.workingWeekdays,
+        holidays: calendar.holidays,
+        extraWorkingDates: calendar.extraWorkingDates,
+        updatedBy: actor.uid,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(cfgRef, {
+        lockHour: 23,
+        lockMinute: 59,
+        reminderHour: 17,
+        reminderMinute: 30,
+        timezone: 'Asia/Ho_Chi_Minh',
+        defaultLabels: [
+          'Hành chính',
+          'Báo cáo định kỳ',
+          'Văn bản trình ký',
+          'Kiểm tra nội bộ',
+          'Khẩn',
+        ],
+        workingWeekdays: calendar.workingWeekdays,
+        holidays: calendar.holidays,
+        extraWorkingDates: calendar.extraWorkingDates,
+        departmentId: spaceId,
+        updatedBy: actor.uid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const weekdayText =
+      calendar.workingWeekdays.length > 0
+        ? calendar.workingWeekdays.map((d) => getWeekdayLabelVi(d, true)).join(', ')
+        : 'Không có ngày cố định';
+
+    await logSystemAudit({
+      actor,
+      action: 'Cập nhật lịch ngày làm việc & ngày nghỉ',
+      targetType: 'systemConfig',
+      targetId: cfgId,
+      detail: `Ngày làm việc trong tuần: ${weekdayText} · ${calendar.holidays.length} ngày nghỉ riêng · ${calendar.extraWorkingDates.length} ngày làm bù`,
       allUsers,
     });
   } catch (error) {

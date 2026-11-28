@@ -19,6 +19,7 @@ import {
   isAdminUser,
 } from '../lib/rbac';
 import {
+  evaluateWorkCalendarDay,
   evaluateWorkLogDateAccess,
   formatDisplayDate,
   getCurrentWeekDates,
@@ -335,17 +336,23 @@ export function WorkLogsView({
               .filter((w) => w.userId === targetUser.uid && w.workDate === d)
               .reduce((acc, w) => acc + (Number(w.hours) || 0), 0);
             const access = evaluateWorkLogDateAccess(targetUser.uid, d, config, unlocks, isAdmin);
+            const calDay = evaluateWorkCalendarDay(d, config);
             const isSelected = d === selectedDate;
-            const statusText =
-              d > todayStr
-                ? 'Chưa tới'
-                : hrs >= 8
-                ? 'Đủ giờ'
-                : hrs > 0
-                ? 'Thiếu giờ'
-                : access.canEdit
-                ? 'Chưa ghi'
-                : 'Đã khóa';
+            const statusText = !calDay.isWorkingDay
+              ? hrs > 0
+                ? `+${hrs.toFixed(1)}h (${calDay.label})`
+                : calDay.label
+              : d > todayStr
+              ? calDay.type === 'MAKEUP_WORKDAY'
+                ? 'Làm bù'
+                : 'Chưa tới'
+              : hrs >= 8
+              ? 'Đủ giờ'
+              : hrs > 0
+              ? 'Thiếu giờ'
+              : access.canEdit
+              ? 'Chưa ghi'
+              : 'Đã khóa';
 
             return (
               <button
@@ -355,20 +362,28 @@ export function WorkLogsView({
                 className={`p-1.5 sm:p-2 min-h-[56px] rounded-lg border text-left transition-colors ${
                   isSelected
                     ? 'border-blue-700 bg-blue-50/70'
+                    : !calDay.isWorkingDay
+                    ? 'border-slate-200 bg-slate-50/70 hover:bg-slate-100/70'
                     : 'border-slate-200 hover:bg-slate-50'
                 }`}
               >
                 <div className="flex items-center justify-between text-[10px] sm:text-[11px] font-mono text-slate-500">
                   <span>{d.slice(8)}/{d.slice(5, 7)}</span>
                   {access.state === 'UNLOCKED' && <Unlock className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-amber-600" />}
-                  {!access.canEdit && d < todayStr && <Lock className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-slate-400" />}
+                  {calDay.isWorkingDay && !access.canEdit && d < todayStr && (
+                    <Lock className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-slate-400" />
+                  )}
                 </div>
                 <div className="text-[11px] sm:text-xs font-semibold text-slate-900 mt-1 tabular-nums">
                   {hrs.toFixed(1)}h
                 </div>
                 <div
                   className={`hidden sm:block text-[11px] mt-0.5 truncate ${
-                    hrs >= 8
+                    !calDay.isWorkingDay
+                      ? calDay.type === 'HOLIDAY'
+                        ? 'text-red-600'
+                        : 'text-slate-400'
+                      : hrs >= 8
                       ? 'text-emerald-700 font-medium'
                       : hrs > 0
                       ? 'text-amber-700'

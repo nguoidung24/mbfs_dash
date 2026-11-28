@@ -1,20 +1,23 @@
 import { useMemo, useState } from 'react';
 import { ArrowRight, FolderKanban, RotateCcw, Settings, ShieldCheck } from 'lucide-react';
 import {
+  EFFECTIVE_TASK_STATUS_LABELS,
+  EffectiveTaskStatus,
   PRIORITY_LABELS,
   Project,
-  TASK_STATUS_LABELS,
   TaskItem,
   TaskPriority,
-  TaskStatus,
   UserProfile,
   WorkGroup,
   WorkLog,
 } from '../types/domain';
 import { canReviewTask, getManagedProjects, getUserScopeTier, UserScopeTier } from '../lib/rbac';
 import {
+  doesTaskOverlapUserPeriod,
   filterTasksByDateRange,
   formatDisplayDate,
+  getEffectiveTaskStatus,
+  getTaskStatusDetail,
   getVietnamNowParts,
   isTaskOverdue,
   shiftDateStr,
@@ -38,13 +41,15 @@ interface DashboardViewProps {
   onNavigateProjects?: () => void;
 }
 
-const STATUS_BAR_COLOR: Record<TaskStatus, string> = {
-  MOI: 'bg-slate-500',
+const STATUS_BAR_COLOR: Record<EffectiveTaskStatus, string> = {
+  CHUA_BAT_DAU: 'bg-slate-400',
   DANG_THUC_HIEN: 'bg-blue-600',
+  QUA_HAN: 'bg-red-600',
   CHO_XAC_NHAN: 'bg-amber-500',
   CHUA_HOAN_THANH: 'bg-red-500',
   HOAN_THANH: 'bg-emerald-600',
-  TAM_HOAN: 'bg-slate-400',
+  TAM_HOAN: 'bg-slate-500',
+  HUY_CHO_XAC_NHAN: 'bg-orange-500',
   HUY: 'bg-slate-300',
 };
 
@@ -131,7 +136,15 @@ export function DashboardView({
       if (showGroupFilter && groupId !== 'ALL' && t.groupId !== groupId) return false;
       if (projectId === 'REGULAR' && t.projectId) return false;
       if (projectId !== 'ALL' && projectId !== 'REGULAR' && t.projectId !== projectId) return false;
-      if (showUserFilter && assigneeId !== 'ALL' && t.assigneeId !== assigneeId) return false;
+      if (showUserFilter && assigneeId !== 'ALL') {
+        if (dateMode === 'OVERLAP') {
+          if (!doesTaskOverlapUserPeriod(t, assigneeId, fromDate, toDate).matched) {
+            return false;
+          }
+        } else if (t.assigneeId !== assigneeId) {
+          return false;
+        }
+      }
       return true;
     });
   }, [
@@ -185,12 +198,17 @@ export function DashboardView({
     const nonCancelled = scopedTasks.filter((t) => t.status !== 'HUY');
     const cancelledCount = scopedTasks.length - nonCancelled.length;
     const completedCount = nonCancelled.filter((t) => t.status === 'HOAN_THANH').length;
-    const inProgressCount = nonCancelled.filter(
-      (t) => t.status === 'DANG_THUC_HIEN' || t.status === 'MOI'
+    const inProgressCount = nonCancelled.filter((t) => {
+      const eff = getEffectiveTaskStatus(t);
+      return eff === 'CHUA_BAT_DAU' || eff === 'DANG_THUC_HIEN';
+    }).length;
+    const pendingReviewCount = nonCancelled.filter(
+      (t) => t.status === 'CHO_XAC_NHAN' || t.status === 'HUY_CHO_XAC_NHAN'
     ).length;
-    const pendingReviewCount = nonCancelled.filter((t) => t.status === 'CHO_XAC_NHAN').length;
     const myReviewQueueCount = nonCancelled.filter(
-      (t) => t.status === 'CHO_XAC_NHAN' && canReviewTask(currentUser, t, projects, groups)
+      (t) =>
+        (t.status === 'CHO_XAC_NHAN' || t.status === 'HUY_CHO_XAC_NHAN') &&
+        canReviewTask(currentUser, t, projects, groups)
     ).length;
     const rejectedCount = nonCancelled.filter((t) => t.status === 'CHUA_HOAN_THANH').length;
     const overdueCount = nonCancelled.filter((t) => isTaskOverdue(t)).length;
@@ -244,11 +262,11 @@ export function DashboardView({
 
   const statusBreakdown = useMemo(() => {
     const total = Math.max(scopedTasks.length, 1);
-    return (Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).map((st) => {
-      const count = scopedTasks.filter((t) => t.status === st).length;
+    return (Object.keys(EFFECTIVE_TASK_STATUS_LABELS) as EffectiveTaskStatus[]).map((st) => {
+      const count = scopedTasks.filter((t) => getEffectiveTaskStatus(t) === st).length;
       return {
         status: st,
-        label: TASK_STATUS_LABELS[st],
+        label: EFFECTIVE_TASK_STATUS_LABELS[st],
         count,
         pct: Math.round((count / total) * 100),
       };
@@ -282,16 +300,17 @@ export function DashboardView({
     let active = 0;
 
     for (const t of nonCancelled) {
-      if (t.status === 'HOAN_THANH') done += 1;
-      else if (isTaskOverdue(t) || t.status === 'CHUA_HOAN_THANH') overdue += 1;
-      else if (t.status === 'CHO_XAC_NHAN') pending += 1;
-      else if (t.status === 'TAM_HOAN') paused += 1;
+      const eff = getEffectiveTaskStatus(t);
+      if (eff === 'HOAN_THANH') done += 1;
+      else if (eff === 'QUA_HAN' || eff === 'CHUA_HOAN_THANH' || isTaskOverdue(t)) overdue += 1;
+      else if (eff === 'CHO_XAC_NHAN' || eff === 'HUY_CHO_XAC_NHAN') pending += 1;
+      else if (eff === 'TAM_HOAN') paused += 1;
       else active += 1;
     }
 
     const raw = [
-      { key: 'done', label: 'Đã hoàn thành', count: done, color: '#16A34A' },
-      { key: 'active', label: 'Mới / Đang thực hiện', count: active, color: '#1D4ED8' },
+      { key: 'done', label: 'Hoàn thành', count: done, color: '#16A34A' },
+      { key: 'active', label: 'Chưa bắt đầu / Đang thực hiện', count: active, color: '#1D4ED8' },
       { key: 'pending', label: 'Chờ xác nhận', count: pending, color: '#D97706' },
       { key: 'paused', label: 'Tạm hoãn', count: paused, color: '#64748B' },
       { key: 'overdue', label: 'Quá hạn / Chưa hoàn thành', count: overdue, color: '#DC2626' },
@@ -427,23 +446,39 @@ export function DashboardView({
 
   // User breakdown (strictly scopedUsers!)
   const userRows = useMemo(() => {
+    const isOverlapMode = dateMode === 'OVERLAP';
     return scopedUsers
       .filter((u) => u.isActive)
       .map((u) => {
-        const uTasks = scopedTasks.filter((t) => t.assigneeId === u.uid && t.status !== 'HUY');
-        const done = uTasks.filter((t) => t.status === 'HOAN_THANH').length;
-        const overdue = uTasks.filter((t) => isTaskOverdue(t)).length;
+        let total = 0;
+        let done = 0;
+        let overdue = 0;
+
+        for (const t of scopedTasks) {
+          const overlap = doesTaskOverlapUserPeriod(t, u.uid, fromDate, toDate);
+          if (isOverlapMode) {
+            if (!overlap.matched) continue;
+            total += 1;
+            if (!overlap.hasActivePeriod || t.status === 'HUY') continue;
+          } else {
+            if (t.assigneeId !== u.uid || t.status === 'HUY') continue;
+            total += 1;
+          }
+          if (t.status === 'HOAN_THANH') done += 1;
+          if (isTaskOverdue(t)) overdue += 1;
+        }
+
         const hours = Math.round(
           scopedWorkLogs
             .filter((w) => w.userId === u.uid)
             .reduce((s, w) => s + (Number(w.hours) || 0), 0) * 10
         ) / 10;
-        const pct = uTasks.length > 0 ? Math.round((done / uTasks.length) * 100) : 0;
-        return { user: u, total: uTasks.length, done, overdue, hours, pct };
+        const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+        return { user: u, total, done, overdue, hours, pct };
       })
       .filter((r) => r.total > 0 || r.hours > 0)
       .sort((a, b) => b.total - a.total || b.hours - a.hours);
-  }, [scopedUsers, scopedTasks, scopedWorkLogs]);
+  }, [scopedUsers, scopedTasks, scopedWorkLogs, dateMode, fromDate, toDate]);
 
   // Priority / Attention tasks
   const attentionTasks = useMemo(() => {
@@ -868,7 +903,7 @@ export function DashboardView({
               onClick={onCreateTask}
               className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800"
             >
-              Tạo công việc mới
+              Tạo / Giao việc mới
             </button>
           </div>
         </div>
@@ -1545,11 +1580,14 @@ export function DashboardView({
                               )}
                             </div>
                             <div className="sm:hidden shrink-0">
-                              <TaskStatusLabel status={task.status} isOverdue={overdue} />
+                              <TaskStatusLabel task={task} />
                             </div>
                           </div>
                           <div className="text-sm font-medium text-slate-900 line-clamp-2 sm:line-clamp-1">
                             {task.title}
+                          </div>
+                          <div className="text-[11px] text-slate-500 line-clamp-1">
+                            {getTaskStatusDetail(task, allUsers)}
                           </div>
                           <div className="sm:hidden flex items-center justify-between gap-2 text-xs text-slate-500">
                             <span className="truncate">
@@ -1569,7 +1607,7 @@ export function DashboardView({
 
                         <div className="hidden sm:block text-right shrink-0 space-y-1">
                           <div>
-                            <TaskStatusLabel status={task.status} isOverdue={overdue} />
+                            <TaskStatusLabel task={task} />
                           </div>
                           <div
                             className={`text-xs tabular-nums ${
