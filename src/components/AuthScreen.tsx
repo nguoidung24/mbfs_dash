@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { UserProfile } from '../types/domain';
 import { changeOwnPassword, loginWithUsernamePassword } from '../lib/firestoreService';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthScreenProps {
   onAuthenticated: (result: { user: UserProfile; mustChangePassword: boolean }) => Promise<void> | void;
@@ -65,7 +66,7 @@ export function AuthScreen({
         </p>
       </div>
 
-      <div className="mt-7 sm:mx-auto sm:w-full sm:max-w-md">
+      <div className="mt-7 sm:mx-auto sm:w-full sm:max-w-md space-y-4">
         <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-6">
           <div className="space-y-1">
             <h1 className="text-lg font-semibold text-slate-900">Đăng nhập hệ thống</h1>
@@ -146,6 +147,10 @@ export function AuthScreen({
           <p className="text-xs text-slate-500 text-center pt-2 border-t border-slate-100">
             Quên mật khẩu? Vui lòng liên hệ Quản trị viên phòng ban để được đặt lại mật khẩu.
           </p>
+        </div>
+
+        <div className="flex justify-center">
+          <PWAInstallButton />
         </div>
       </div>
     </div>

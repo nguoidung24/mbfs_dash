@@ -76,6 +76,10 @@ import { StaffWorkStatsView } from './components/StaffWorkStatsView';
 import { TaskDetailDrawer } from './components/TaskDetailDrawer';
 import { TaskListView } from './components/TaskListView';
 import { WorkLogsView } from './components/WorkLogsView';
+import { NotificationBell } from './components/NotificationBell';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { useAppNotifications } from './hooks/useAppNotifications';
 
 type NavSection =
   | 'DASHBOARD'
@@ -363,6 +367,15 @@ function AppContent() {
     [visibleTasks, selectedTaskId]
   );
 
+  const notifications = useAppNotifications({
+    currentUser: currentUser && !mustChangePassword ? currentUser : null,
+    tasks: visibleTasks,
+    projects: visibleProjects,
+    groups,
+    workLogs: visibleWorkLogs,
+    config,
+  });
+
   if (!authReady) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
@@ -596,7 +609,27 @@ function AppContent() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            <PWAInstallButton compactOnMobile />
+
+            <NotificationBell
+              permission={notifications.permission}
+              enabled={notifications.enabled}
+              items={notifications.items}
+              unreadCount={notifications.unreadCount}
+              onRequestPermission={notifications.requestPermission}
+              onToggleEnabled={notifications.toggleEnabled}
+              onSendTest={notifications.sendTestNotification}
+              onMarkAllRead={notifications.markAllRead}
+              onSelectNotification={(item) => {
+                notifications.markRead(item.id);
+                if (item.taskId) {
+                  setSelectedTaskId(item.taskId);
+                }
+              }}
+              onNotify={showToast}
+            />
+
             <button
               type="button"
               onClick={() => {
@@ -893,6 +926,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <AppContent />
+      <OfflineIndicator />
     </ErrorBoundary>
   );
 }
