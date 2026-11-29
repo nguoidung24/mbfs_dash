@@ -33,13 +33,19 @@ import {
   RoleCode,
   ReviewResult,
   SubmissionStatus,
+  SystemAuditLog,
   SystemConfig,
   TaskAssignmentPeriod,
+  TaskAuditLog,
+  TaskComment,
   TaskItem,
   TaskPriority,
   TaskStatus,
+  TaskSubtask,
   UserProfile,
   WorkGroup,
+  WorkLog,
+  WorkLogUnlock,
 } from '../types/domain';
 import {
   DEFAULT_ADMIN_BOOTSTRAP_HASH,
@@ -274,12 +280,240 @@ export async function decodeUserProfileDoc(
   };
 }
 
+export const ENCRYPTED_PLACEHOLDER = '[Đã mã hóa]';
+
 export async function decodeUserProfiles(
   rawList: Array<Record<string, unknown>>,
   spaceId: string = getActiveSpaceId()
 ): Promise<UserProfile[]> {
   const spaceKey = await getSpaceAesKey(spaceId);
   return Promise.all(rawList.map((r) => decodeUserProfileDoc(r, spaceKey)));
+}
+
+export async function decodeWorkGroupDoc(
+  raw: Record<string, unknown>,
+  spaceKey: CryptoKey | null
+): Promise<WorkGroup> {
+  let dec: { name?: string; description?: string } | null = null;
+  if (typeof raw.encryptedGroup === 'string' && spaceKey) {
+    dec = await decryptJsonPayload<{ name?: string; description?: string }>(
+      spaceKey,
+      raw.encryptedGroup
+    );
+  }
+  return {
+    ...(raw as unknown as WorkGroup),
+    name: dec?.name ?? (typeof raw.name === 'string' ? raw.name : ''),
+    description: dec?.description ?? (typeof raw.description === 'string' ? raw.description : ''),
+  };
+}
+
+export async function decodeWorkGroups(
+  rawList: Array<Record<string, unknown>>,
+  spaceId: string = getActiveSpaceId()
+): Promise<WorkGroup[]> {
+  const spaceKey = await getSpaceAesKey(spaceId);
+  return Promise.all(rawList.map((r) => decodeWorkGroupDoc(r, spaceKey)));
+}
+
+export async function decodeProjectDoc(
+  raw: Record<string, unknown>,
+  spaceKey: CryptoKey | null
+): Promise<Project> {
+  let dec: { name?: string; description?: string } | null = null;
+  if (typeof raw.encryptedProject === 'string' && spaceKey) {
+    dec = await decryptJsonPayload<{ name?: string; description?: string }>(
+      spaceKey,
+      raw.encryptedProject
+    );
+  }
+  return {
+    ...(raw as unknown as Project),
+    name: dec?.name ?? (typeof raw.name === 'string' ? raw.name : ''),
+    description: dec?.description ?? (typeof raw.description === 'string' ? raw.description : ''),
+  };
+}
+
+export async function decodeProjects(
+  rawList: Array<Record<string, unknown>>,
+  spaceId: string = getActiveSpaceId()
+): Promise<Project[]> {
+  const spaceKey = await getSpaceAesKey(spaceId);
+  return Promise.all(rawList.map((r) => decodeProjectDoc(r, spaceKey)));
+}
+
+export async function decodeTaskDoc(
+  raw: Record<string, unknown>,
+  spaceKey: CryptoKey | null
+): Promise<TaskItem> {
+  let dec: {
+    title?: string;
+    description?: string;
+    submissionNote?: string;
+    reviewNote?: string;
+  } | null = null;
+  if (typeof raw.encryptedTask === 'string' && spaceKey) {
+    dec = await decryptJsonPayload<{
+      title?: string;
+      description?: string;
+      submissionNote?: string;
+      reviewNote?: string;
+    }>(spaceKey, raw.encryptedTask);
+  }
+  return {
+    ...(raw as unknown as TaskItem),
+    title: dec?.title ?? (typeof raw.title === 'string' ? raw.title : ''),
+    description: dec?.description ?? (typeof raw.description === 'string' ? raw.description : ''),
+    submissionNote:
+      dec?.submissionNote ?? (typeof raw.submissionNote === 'string' ? raw.submissionNote : ''),
+    reviewNote: dec?.reviewNote ?? (typeof raw.reviewNote === 'string' ? raw.reviewNote : ''),
+  };
+}
+
+export async function decodeTasks(
+  rawList: Array<Record<string, unknown>>,
+  spaceId: string = getActiveSpaceId()
+): Promise<TaskItem[]> {
+  const spaceKey = await getSpaceAesKey(spaceId);
+  return Promise.all(rawList.map((r) => decodeTaskDoc(r, spaceKey)));
+}
+
+export async function decodeSubtaskDoc(
+  raw: Record<string, unknown>,
+  spaceKey: CryptoKey | null
+): Promise<TaskSubtask> {
+  let dec: { title?: string } | null = null;
+  if (typeof raw.encryptedSubtask === 'string' && spaceKey) {
+    dec = await decryptJsonPayload<{ title?: string }>(spaceKey, raw.encryptedSubtask);
+  }
+  return {
+    ...(raw as unknown as TaskSubtask),
+    title: dec?.title ?? (typeof raw.title === 'string' ? raw.title : ''),
+  };
+}
+
+export async function decodeSubtasks(
+  rawList: Array<Record<string, unknown>>,
+  spaceId: string = getActiveSpaceId()
+): Promise<TaskSubtask[]> {
+  const spaceKey = await getSpaceAesKey(spaceId);
+  return Promise.all(rawList.map((r) => decodeSubtaskDoc(r, spaceKey)));
+}
+
+export async function decodeTaskCommentDoc(
+  raw: Record<string, unknown>,
+  spaceKey: CryptoKey | null
+): Promise<TaskComment> {
+  let dec: { authorName?: string; content?: string } | null = null;
+  if (typeof raw.encryptedComment === 'string' && spaceKey) {
+    dec = await decryptJsonPayload<{ authorName?: string; content?: string }>(
+      spaceKey,
+      raw.encryptedComment
+    );
+  }
+  return {
+    ...(raw as unknown as TaskComment),
+    authorName: dec?.authorName ?? (typeof raw.authorName === 'string' ? raw.authorName : ''),
+    content: dec?.content ?? (typeof raw.content === 'string' ? raw.content : ''),
+  };
+}
+
+export async function decodeTaskAuditLogDoc(
+  raw: Record<string, unknown>,
+  spaceKey: CryptoKey | null
+): Promise<TaskAuditLog> {
+  let dec: { actorName?: string; action?: string; detail?: string } | null = null;
+  if (typeof raw.encryptedLog === 'string' && spaceKey) {
+    dec = await decryptJsonPayload<{ actorName?: string; action?: string; detail?: string }>(
+      spaceKey,
+      raw.encryptedLog
+    );
+  }
+  return {
+    ...(raw as unknown as TaskAuditLog),
+    actorName: dec?.actorName ?? (typeof raw.actorName === 'string' ? raw.actorName : ''),
+    action: dec?.action ?? (typeof raw.action === 'string' ? raw.action : ''),
+    detail: dec?.detail ?? (typeof raw.detail === 'string' ? raw.detail : ''),
+  };
+}
+
+export async function decodeTaskAuditLogs(
+  rawList: Array<Record<string, unknown>>,
+  spaceId: string = getActiveSpaceId()
+): Promise<TaskAuditLog[]> {
+  const spaceKey = await getSpaceAesKey(spaceId);
+  return Promise.all(rawList.map((r) => decodeTaskAuditLogDoc(r, spaceKey)));
+}
+
+export async function decodeSystemAuditLogDoc(
+  raw: Record<string, unknown>,
+  spaceKey: CryptoKey | null
+): Promise<SystemAuditLog> {
+  let dec: { actorName?: string; action?: string; detail?: string } | null = null;
+  if (typeof raw.encryptedLog === 'string' && spaceKey) {
+    dec = await decryptJsonPayload<{ actorName?: string; action?: string; detail?: string }>(
+      spaceKey,
+      raw.encryptedLog
+    );
+  }
+  return {
+    ...(raw as unknown as SystemAuditLog),
+    actorName: dec?.actorName ?? (typeof raw.actorName === 'string' ? raw.actorName : ''),
+    action: dec?.action ?? (typeof raw.action === 'string' ? raw.action : ''),
+    detail: dec?.detail ?? (typeof raw.detail === 'string' ? raw.detail : ''),
+  };
+}
+
+export async function decodeSystemAuditLogs(
+  rawList: Array<Record<string, unknown>>,
+  spaceId: string = getActiveSpaceId()
+): Promise<SystemAuditLog[]> {
+  const spaceKey = await getSpaceAesKey(spaceId);
+  return Promise.all(rawList.map((r) => decodeSystemAuditLogDoc(r, spaceKey)));
+}
+
+export async function decodeWorkLogDoc(
+  raw: Record<string, unknown>,
+  spaceKey: CryptoKey | null
+): Promise<WorkLog> {
+  let dec: { note?: string } | null = null;
+  if (typeof raw.encryptedWorkLog === 'string' && spaceKey) {
+    dec = await decryptJsonPayload<{ note?: string }>(spaceKey, raw.encryptedWorkLog);
+  }
+  return {
+    ...(raw as unknown as WorkLog),
+    note: dec?.note ?? (typeof raw.note === 'string' ? raw.note : ''),
+  };
+}
+
+export async function decodeWorkLogs(
+  rawList: Array<Record<string, unknown>>,
+  spaceId: string = getActiveSpaceId()
+): Promise<WorkLog[]> {
+  const spaceKey = await getSpaceAesKey(spaceId);
+  return Promise.all(rawList.map((r) => decodeWorkLogDoc(r, spaceKey)));
+}
+
+export async function decodeWorkLogUnlockDoc(
+  raw: Record<string, unknown>,
+  spaceKey: CryptoKey | null
+): Promise<WorkLogUnlock> {
+  let dec: { reason?: string } | null = null;
+  if (typeof raw.encryptedUnlock === 'string' && spaceKey) {
+    dec = await decryptJsonPayload<{ reason?: string }>(spaceKey, raw.encryptedUnlock);
+  }
+  return {
+    ...(raw as unknown as WorkLogUnlock),
+    reason: dec?.reason ?? (typeof raw.reason === 'string' ? raw.reason : ''),
+  };
+}
+
+export async function decodeWorkLogUnlocks(
+  rawList: Array<Record<string, unknown>>,
+  spaceId: string = getActiveSpaceId()
+): Promise<WorkLogUnlock[]> {
+  const spaceKey = await getSpaceAesKey(spaceId);
+  return Promise.all(rawList.map((r) => decodeWorkLogUnlockDoc(r, spaceKey)));
 }
 
 export function saveSession(session: StoredSession): void {
@@ -730,15 +964,26 @@ export async function logSystemAudit(params: {
     ])
   ).slice(0, 30);
 
+  const cleanActorName = (params.actor.fullName || 'Nhân sự').trim().slice(0, 120) || 'Nhân sự';
+  const cleanAction = params.action.trim().slice(0, 80) || 'Thao tác';
+  const cleanDetail = params.detail.trim().slice(0, 1000) || '-';
+
   try {
+    const spaceKey = await getOrInitSpaceAesKey(getActiveSpaceId());
+    const encryptedLog = await encryptJsonPayload(spaceKey, {
+      actorName: cleanActorName,
+      action: cleanAction,
+      detail: cleanDetail,
+    });
     await setDoc(doc(db, 'auditLogs', id), {
       id,
       actorId: params.actor.uid,
-      actorName: (params.actor.fullName || 'Nhân sự').trim().slice(0, 120) || 'Nhân sự',
-      action: params.action.trim().slice(0, 80) || 'Thao tác',
+      actorName: ENCRYPTED_PLACEHOLDER,
+      action: ENCRYPTED_PLACEHOLDER,
       targetType: params.targetType.trim().slice(0, 40) || 'system',
       targetId: params.targetId.trim().slice(0, 128) || id,
-      detail: params.detail.trim().slice(0, 1000) || '-',
+      detail: ENCRYPTED_PLACEHOLDER,
+      encryptedLog,
       viewerIds,
       departmentId: getActiveSpaceId(),
       createdAt: serverTimestamp(),
@@ -756,13 +1001,23 @@ export async function logTaskAudit(params: {
   participantIds: string[];
 }): Promise<void> {
   const id = makeId('taud');
+  const cleanActorName = (params.actor.fullName || 'Nhân sự').trim().slice(0, 120) || 'Nhân sự';
+  const cleanAction = params.action.trim().slice(0, 80) || 'Thao tác';
+  const cleanDetail = params.detail.trim().slice(0, 1000) || '-';
   try {
+    const spaceKey = await getOrInitSpaceAesKey(getActiveSpaceId());
+    const encryptedLog = await encryptJsonPayload(spaceKey, {
+      actorName: cleanActorName,
+      action: cleanAction,
+      detail: cleanDetail,
+    });
     await setDoc(doc(db, 'tasks', params.taskId, 'auditLogs', id), {
       id,
       actorId: params.actor.uid,
-      actorName: (params.actor.fullName || 'Nhân sự').trim().slice(0, 120) || 'Nhân sự',
-      action: params.action.trim().slice(0, 80) || 'Thao tác',
-      detail: params.detail.trim().slice(0, 1000) || '-',
+      actorName: ENCRYPTED_PLACEHOLDER,
+      action: ENCRYPTED_PLACEHOLDER,
+      detail: ENCRYPTED_PLACEHOLDER,
+      encryptedLog,
       taskParticipantIds: params.participantIds.slice(0, 50),
       createdAt: serverTimestamp(),
     });
@@ -820,6 +1075,40 @@ export interface CreateNewTasksInput {
   dueDate: string;
   estimatedHours: number;
   labels: string[];
+}
+
+export async function buildEncryptedTaskFields(
+  spaceKey: CryptoKey,
+  fields: {
+    title: string;
+    description?: string;
+    submissionNote?: string;
+    reviewNote?: string;
+  }
+): Promise<{
+  title: string;
+  description: string;
+  submissionNote: string;
+  reviewNote: string;
+  encryptedTask: string;
+}> {
+  const cleanTitle = fields.title.trim().slice(0, 200) || 'Công việc';
+  const cleanDescription = (fields.description || '').trim().slice(0, 5000);
+  const cleanSubmissionNote = (fields.submissionNote || '').trim().slice(0, 1000);
+  const cleanReviewNote = (fields.reviewNote || '').trim().slice(0, 1000);
+  const encryptedTask = await encryptJsonPayload(spaceKey, {
+    title: cleanTitle,
+    description: cleanDescription,
+    submissionNote: cleanSubmissionNote,
+    reviewNote: cleanReviewNote,
+  });
+  return {
+    title: ENCRYPTED_PLACEHOLDER,
+    description: '',
+    submissionNote: '',
+    reviewNote: cleanReviewNote ? ENCRYPTED_PLACEHOLDER : '',
+    encryptedTask,
+  };
 }
 
 export async function createNewTasks(params: {
@@ -893,12 +1182,16 @@ export async function createNewTasks(params: {
     ).slice(0, 50);
 
     try {
+      const spaceKey = await getOrInitSpaceAesKey(getActiveSpaceId());
       const batch = writeBatch(db);
+      const parentEncrypted = await buildEncryptedTaskFields(spaceKey, {
+        title: cleanTitle,
+        description: input.description,
+      });
       batch.set(doc(db, 'tasks', parentId), {
         id: parentId,
         code: parentCode,
-        title: cleanTitle,
-        description: input.description.trim().slice(0, 5000),
+        ...parentEncrypted,
         projectId: cleanProjectId,
         groupId: cleanGroupId,
         creatorId: actor.uid,
@@ -912,9 +1205,7 @@ export async function createNewTasks(params: {
         labels: input.labels.slice(0, 10),
         status: 'DANG_THUC_HIEN' as TaskStatus,
         submissionStatus: 'CHUA_NOP' as SubmissionStatus,
-        submissionNote: '',
         reviewResult: 'CHO_XAC_NHAN' as ReviewResult,
-        reviewNote: '',
         isLocked: false,
         assignmentPeriods: [{ userId: actor.uid, fromDate: (input.startDate || today).slice(0, 20) }],
         participantIds: mergedParticipants,
@@ -937,12 +1228,15 @@ export async function createNewTasks(params: {
           project: selectedProject,
           allUsers,
         });
+        const childEncrypted = await buildEncryptedTaskFields(spaceKey, {
+          title: `${cleanTitle} (${assigneeUser?.fullName || 'Nhân sự'})`.slice(0, 200),
+          description: input.description,
+        });
 
         batch.set(doc(db, 'tasks', childId), {
           id: childId,
           code: childCode,
-          title: `${cleanTitle} (${assigneeUser?.fullName || 'Nhân sự'})`.slice(0, 200),
-          description: input.description.trim().slice(0, 5000),
+          ...childEncrypted,
           projectId: cleanProjectId,
           groupId: childGroupId,
           creatorId: actor.uid,
@@ -956,9 +1250,7 @@ export async function createNewTasks(params: {
           labels: input.labels.slice(0, 10),
           status: 'MOI' as TaskStatus,
           submissionStatus: 'CHUA_NOP' as SubmissionStatus,
-          submissionNote: '',
           reviewResult: 'CHO_XAC_NHAN' as ReviewResult,
-          reviewNote: '',
           isLocked: false,
           assignmentPeriods: [{ userId: assigneeId, fromDate: (input.startDate || today).slice(0, 20) }],
           participantIds: childParticipants,
@@ -1004,11 +1296,15 @@ export async function createNewTasks(params: {
   });
 
   try {
+    const spaceKey = await getOrInitSpaceAesKey(getActiveSpaceId());
+    const encryptedFields = await buildEncryptedTaskFields(spaceKey, {
+      title: cleanTitle,
+      description: input.description,
+    });
     await setDoc(doc(db, 'tasks', taskId), {
       id: taskId,
       code,
-      title: cleanTitle,
-      description: input.description.trim().slice(0, 5000),
+      ...encryptedFields,
       projectId: cleanProjectId,
       groupId: cleanGroupId,
       creatorId: actor.uid,
@@ -1022,9 +1318,7 @@ export async function createNewTasks(params: {
       labels: input.labels.slice(0, 10),
       status: 'MOI' as TaskStatus,
       submissionStatus: 'CHUA_NOP' as SubmissionStatus,
-      submissionNote: '',
       reviewResult: 'CHO_XAC_NHAN' as ReviewResult,
-      reviewNote: '',
       isLocked: false,
       assignmentPeriods: [{ userId: assigneeId, fromDate: (input.startDate || today).slice(0, 20) }],
       participantIds,
@@ -1150,20 +1444,33 @@ export async function updateExistingTask(params: {
     }
     const reason = (input.cancelReason || '').trim() || 'Đã hủy công việc khi chỉnh sửa';
     try {
+      const spaceKey = await getOrInitSpaceAesKey(getActiveSpaceId());
       const batch = writeBatch(db);
+      const cancelEncrypted = await buildEncryptedTaskFields(spaceKey, {
+        title: existingTask.title,
+        description: existingTask.description,
+        submissionNote: existingTask.submissionNote,
+        reviewNote: reason.slice(0, 1000),
+      });
       batch.update(doc(db, 'tasks', existingTask.id), {
+        ...cancelEncrypted,
         status: 'HUY' as TaskStatus,
         cancelledDate: today,
-        reviewNote: reason.slice(0, 1000),
         isLocked: false,
         updatedAt: serverTimestamp(),
       });
       for (const child of childTasks) {
         if (child.status !== 'HUY' && child.status !== 'HOAN_THANH' && !child.isLocked) {
+          const childCancelEncrypted = await buildEncryptedTaskFields(spaceKey, {
+            title: child.title,
+            description: child.description,
+            submissionNote: child.submissionNote,
+            reviewNote: reason.slice(0, 1000),
+          });
           batch.update(doc(db, 'tasks', child.id), {
+            ...childCancelEncrypted,
             status: 'HUY' as TaskStatus,
             cancelledDate: today,
-            reviewNote: reason.slice(0, 1000),
             isLocked: false,
             updatedAt: serverTimestamp(),
           });
@@ -1264,6 +1571,7 @@ export async function updateExistingTask(params: {
       : addedAssignees;
 
     try {
+      const spaceKey = await getOrInitSpaceAesKey(getActiveSpaceId());
       const batch = writeBatch(db);
       const allInvolvedIds = new Set<string>([
         existingTask.creatorId,
@@ -1285,9 +1593,14 @@ export async function updateExistingTask(params: {
           extraIds: child.assignmentPeriods?.map((p) => p.userId),
         });
         childPart.forEach((id) => allInvolvedIds.add(id));
-        batch.update(doc(db, 'tasks', child.id), {
+        const childEncrypted = await buildEncryptedTaskFields(spaceKey, {
           title: buildTaskTitleForUser(input.title, u?.fullName),
-          description: input.description.trim().slice(0, 5000),
+          description: input.description,
+          submissionNote: child.submissionNote,
+          reviewNote: child.reviewNote,
+        });
+        batch.update(doc(db, 'tasks', child.id), {
+          ...childEncrypted,
           projectId: input.projectId,
           groupId: input.groupId || child.groupId,
           reviewerId: effectiveReviewer,
@@ -1313,11 +1626,17 @@ export async function updateExistingTask(params: {
           extraIds: closedPeriods.map((p) => p.userId),
         });
         childPart.forEach((id) => allInvolvedIds.add(id));
+        const removedEncrypted = await buildEncryptedTaskFields(spaceKey, {
+          title: removedChild.title,
+          description: removedChild.description,
+          submissionNote: removedChild.submissionNote,
+          reviewNote: `Đã điều chỉnh / chuyển người phụ trách ngày ${formatDisplayDate(today)}`,
+        });
         batch.update(doc(db, 'tasks', removedChild.id), {
+          ...removedEncrypted,
           status: 'HUY' as TaskStatus,
           cancelledDate: today,
           assignmentPeriods: closedPeriods,
-          reviewNote: `Đã điều chỉnh / chuyển người phụ trách ngày ${formatDisplayDate(today)}`,
           isLocked: false,
           participantIds: childPart,
           updatedAt: serverTimestamp(),
@@ -1339,11 +1658,14 @@ export async function updateExistingTask(params: {
           allUsers,
         });
         childPart.forEach((id) => allInvolvedIds.add(id));
+        const addedEncrypted = await buildEncryptedTaskFields(spaceKey, {
+          title: buildTaskTitleForUser(input.title, u?.fullName),
+          description: input.description,
+        });
         batch.set(doc(db, 'tasks', childId), {
           id: childId,
           code: childCode,
-          title: buildTaskTitleForUser(input.title, u?.fullName),
-          description: input.description.trim().slice(0, 5000),
+          ...addedEncrypted,
           projectId: input.projectId,
           groupId: input.groupId || u?.groupId || '',
           creatorId: actor.uid,
@@ -1357,9 +1679,7 @@ export async function updateExistingTask(params: {
           labels: input.labels.slice(0, 10),
           status: 'MOI' as TaskStatus,
           submissionStatus: 'CHUA_NOP' as SubmissionStatus,
-          submissionNote: '',
           reviewResult: 'CHO_XAC_NHAN' as ReviewResult,
-          reviewNote: '',
           isLocked: false,
           assignmentPeriods: [{ userId: addedUid, fromDate: today }],
           participantIds: childPart,
@@ -1392,9 +1712,19 @@ export async function updateExistingTask(params: {
         ],
       });
 
+      const parentReviewNote =
+        !transferParentWorkerTo && parentIsWorker && !keepParentWorker
+          ? `Đã điều chỉnh / chuyển người phụ trách ngày ${formatDisplayDate(today)}`
+          : existingTask.reviewNote;
+      const parentEncrypted = await buildEncryptedTaskFields(spaceKey, {
+        title: input.title,
+        description: input.description,
+        submissionNote: existingTask.submissionNote,
+        reviewNote: parentReviewNote,
+      });
+
       const parentUpdatePayload: Record<string, unknown> = {
-        title: input.title.trim().slice(0, 200),
-        description: input.description.trim().slice(0, 5000),
+        ...parentEncrypted,
         projectId: input.projectId,
         groupId: input.groupId,
         reviewerId: effectiveReviewer,
@@ -1417,7 +1747,6 @@ export async function updateExistingTask(params: {
       } else if (parentIsWorker && !keepParentWorker) {
         parentUpdatePayload.status = 'HUY';
         parentUpdatePayload.cancelledDate = today;
-        parentUpdatePayload.reviewNote = `Đã điều chỉnh / chuyển người phụ trách ngày ${formatDisplayDate(today)}`;
       }
 
       batch.update(doc(db, 'tasks', existingTask.id), parentUpdatePayload);
@@ -1492,9 +1821,15 @@ export async function updateExistingTask(params: {
     });
 
     try {
+      const spaceKey = await getOrInitSpaceAesKey(getActiveSpaceId());
+      const encryptedFields = await buildEncryptedTaskFields(spaceKey, {
+        title: input.title,
+        description: input.description,
+        submissionNote: existingTask.submissionNote,
+        reviewNote: existingTask.reviewNote,
+      });
       await updateDoc(doc(db, 'tasks', existingTask.id), {
-        title: input.title.trim().slice(0, 200),
-        description: input.description.trim().slice(0, 5000),
+        ...encryptedFields,
         projectId: input.projectId,
         groupId: input.groupId,
         assigneeId: targetAssigneeId,
@@ -1565,10 +1900,16 @@ export async function updateExistingTask(params: {
   });
 
   try {
+    const spaceKey = await getOrInitSpaceAesKey(getActiveSpaceId());
     const batch = writeBatch(db);
+    const primaryEncrypted = await buildEncryptedTaskFields(spaceKey, {
+      title: input.title,
+      description: input.description,
+      submissionNote: existingTask.submissionNote,
+      reviewNote: existingTask.reviewNote,
+    });
     batch.update(doc(db, 'tasks', existingTask.id), {
-      title: input.title.trim().slice(0, 200),
-      description: input.description.trim().slice(0, 5000),
+      ...primaryEncrypted,
       projectId: input.projectId,
       groupId: input.groupId,
       assigneeId: primaryNextAssignee,
@@ -1604,11 +1945,14 @@ export async function updateExistingTask(params: {
         project: selectedProject,
         allUsers,
       });
+      const childEncrypted = await buildEncryptedTaskFields(spaceKey, {
+        title: buildTaskTitleForUser(input.title, addedUser?.fullName),
+        description: input.description,
+      });
       batch.set(doc(db, 'tasks', childId), {
         id: childId,
         code: childCode,
-        title: buildTaskTitleForUser(input.title, addedUser?.fullName),
-        description: input.description.trim().slice(0, 5000),
+        ...childEncrypted,
         projectId: input.projectId,
         groupId: input.groupId || addedUser?.groupId || '',
         creatorId: actor.uid,
@@ -1622,9 +1966,7 @@ export async function updateExistingTask(params: {
         labels: input.labels.slice(0, 10),
         status: 'MOI' as TaskStatus,
         submissionStatus: 'CHUA_NOP' as SubmissionStatus,
-        submissionNote: '',
         reviewResult: 'CHO_XAC_NHAN' as ReviewResult,
-        reviewNote: '',
         isLocked: false,
         assignmentPeriods: [{ userId: addedUid, fromDate: today }],
         participantIds: childPart,
@@ -1672,14 +2014,21 @@ export async function updateTaskProgressOrSubmit(params: {
   const isRequestingCancel = nextStatus === 'HUY_CHO_XAC_NHAN';
 
   try {
+    const spaceKey = await getOrInitSpaceAesKey(getActiveSpaceId());
     if (isRequestingCancel) {
       const reason = (cancelNote || submissionNote || '').trim();
       if (reason.length < 3) {
         throw new Error('Vui lòng nhập lý do đề nghị hủy bỏ (tối thiểu 3 ký tự).');
       }
-      await updateDoc(doc(db, 'tasks', task.id), {
-        status: 'HUY_CHO_XAC_NHAN',
+      const enc = await buildEncryptedTaskFields(spaceKey, {
+        title: task.title,
+        description: task.description,
+        submissionNote: task.submissionNote,
         reviewNote: reason.slice(0, 1000),
+      });
+      await updateDoc(doc(db, 'tasks', task.id), {
+        ...enc,
+        status: 'HUY_CHO_XAC_NHAN',
         updatedAt: serverTimestamp(),
       });
       await logTaskAudit({
@@ -1692,12 +2041,19 @@ export async function updateTaskProgressOrSubmit(params: {
       return;
     }
 
+    const nextSubmissionNote = isSubmitting
+      ? (submissionNote || 'Đã hoàn thành và nộp kết quả').slice(0, 1000)
+      : task.submissionNote || '';
+    const enc = await buildEncryptedTaskFields(spaceKey, {
+      title: task.title,
+      description: task.description,
+      submissionNote: nextSubmissionNote,
+      reviewNote: task.reviewNote,
+    });
     await updateDoc(doc(db, 'tasks', task.id), {
+      ...enc,
       status: nextStatus,
       submissionStatus: isSubmitting ? 'DA_NOP' : task.submissionStatus,
-      submissionNote: isSubmitting
-        ? (submissionNote || 'Đã hoàn thành và nộp kết quả').slice(0, 1000)
-        : task.submissionNote || '',
       updatedAt: serverTimestamp(),
     });
     await logTaskAudit({
@@ -1724,13 +2080,34 @@ export async function reviewTaskDecision(params: {
   note?: string;
 }): Promise<void> {
   const { task, actor, decision, note } = params;
+  if (decision === 'APPROVE') {
+    if (task.reviewerId !== actor.uid) {
+      throw new Error('Chỉ "Người xác nhận" của công việc mới có thể xác nhận hoàn thành.');
+    }
+    if (task.isLocked) {
+      throw new Error('Công việc này đã được xác nhận hoàn thành và khóa.');
+    }
+    if (task.status !== 'CHO_XAC_NHAN' || task.submissionStatus !== 'DA_NOP') {
+      throw new Error(
+        'Công việc phải đi theo các bước: cần nộp kết quả ("Đã nộp - Chờ xác nhận") trước khi xác nhận hoàn thành.'
+      );
+    }
+  }
   try {
+    const spaceKey = await getOrInitSpaceAesKey(getActiveSpaceId());
     if (decision === 'APPROVE') {
+      const nextNote = (note || 'Đã nghiệm thu hoàn thành').slice(0, 1000);
+      const enc = await buildEncryptedTaskFields(spaceKey, {
+        title: task.title,
+        description: task.description,
+        submissionNote: task.submissionNote,
+        reviewNote: nextNote,
+      });
       await updateDoc(doc(db, 'tasks', task.id), {
+        ...enc,
         status: 'HOAN_THANH',
         submissionStatus: 'DA_NOP',
         reviewResult: 'DA_HOAN_THANH',
-        reviewNote: (note || 'Đã nghiệm thu hoàn thành').slice(0, 1000),
         isLocked: true,
         updatedAt: serverTimestamp(),
       });
@@ -1748,11 +2125,17 @@ export async function reviewTaskDecision(params: {
       if (reason.length < 3) {
         throw new Error('Vui lòng nhập lý do chưa hoàn thành (tối thiểu 3 ký tự).');
       }
+      const enc = await buildEncryptedTaskFields(spaceKey, {
+        title: task.title,
+        description: task.description,
+        submissionNote: task.submissionNote,
+        reviewNote: reason.slice(0, 1000),
+      });
       await updateDoc(doc(db, 'tasks', task.id), {
+        ...enc,
         status: 'CHUA_HOAN_THANH',
         submissionStatus: 'CHUA_NOP',
         reviewResult: 'CHUA_HOAN_THANH',
-        reviewNote: reason.slice(0, 1000),
         isLocked: false,
         updatedAt: serverTimestamp(),
       });
@@ -1768,11 +2151,17 @@ export async function reviewTaskDecision(params: {
       if (reason.length < 3) {
         throw new Error('Vui lòng nhập lý do mở lại công việc (tối thiểu 3 ký tự).');
       }
+      const enc = await buildEncryptedTaskFields(spaceKey, {
+        title: task.title,
+        description: task.description,
+        submissionNote: task.submissionNote,
+        reviewNote: reason.slice(0, 1000),
+      });
       await updateDoc(doc(db, 'tasks', task.id), {
+        ...enc,
         status: 'DANG_THUC_HIEN',
         submissionStatus: 'CHUA_NOP',
         reviewResult: 'CHUA_HOAN_THANH',
-        reviewNote: reason.slice(0, 1000),
         isLocked: false,
         updatedAt: serverTimestamp(),
       });
@@ -1788,9 +2177,15 @@ export async function reviewTaskDecision(params: {
       if (reason.length < 3) {
         throw new Error('Vui lòng nhập lý do từ chối hủy (tối thiểu 3 ký tự).');
       }
-      await updateDoc(doc(db, 'tasks', task.id), {
-        status: 'DANG_THUC_HIEN',
+      const enc = await buildEncryptedTaskFields(spaceKey, {
+        title: task.title,
+        description: task.description,
+        submissionNote: task.submissionNote,
         reviewNote: `Từ chối hủy: ${reason}`.slice(0, 1000),
+      });
+      await updateDoc(doc(db, 'tasks', task.id), {
+        ...enc,
+        status: 'DANG_THUC_HIEN',
         isLocked: false,
         updatedAt: serverTimestamp(),
       });
@@ -1808,10 +2203,16 @@ export async function reviewTaskDecision(params: {
         (task.status === 'HUY_CHO_XAC_NHAN' ? task.reviewNote : '') ||
         'Đã hủy công việc'
       ).slice(0, 1000);
+      const enc = await buildEncryptedTaskFields(spaceKey, {
+        title: task.title,
+        description: task.description,
+        submissionNote: task.submissionNote,
+        reviewNote: cancelNote,
+      });
       await updateDoc(doc(db, 'tasks', task.id), {
+        ...enc,
         status: 'HUY',
         cancelledDate: cancelDate,
-        reviewNote: cancelNote,
         isLocked: false,
         updatedAt: serverTimestamp(),
       });
@@ -1833,14 +2234,33 @@ export async function reviewTaskDecision(params: {
 
 export async function batchApproveTasks(tasks: TaskItem[], actor: UserProfile): Promise<void> {
   if (tasks.length === 0) return;
+  const invalidReviewer = tasks.some((t) => t.reviewerId !== actor.uid);
+  if (invalidReviewer) {
+    throw new Error('Chỉ "Người xác nhận" của công việc mới có thể xác nhận hoàn thành.');
+  }
+  const notSubmitted = tasks.some(
+    (t) => t.isLocked || t.status !== 'CHO_XAC_NHAN' || t.submissionStatus !== 'DA_NOP'
+  );
+  if (notSubmitted) {
+    throw new Error(
+      'Chỉ có thể xác nhận hoàn thành các công việc đã ở bước "Đã nộp - Chờ xác nhận".'
+    );
+  }
   try {
+    const spaceKey = await getOrInitSpaceAesKey(getActiveSpaceId());
     const batch = writeBatch(db);
     for (const t of tasks) {
+      const enc = await buildEncryptedTaskFields(spaceKey, {
+        title: t.title,
+        description: t.description,
+        submissionNote: t.submissionNote,
+        reviewNote: 'Duyệt hoàn thành hàng loạt',
+      });
       batch.update(doc(db, 'tasks', t.id), {
+        ...enc,
         status: 'HOAN_THANH',
         submissionStatus: 'DA_NOP',
         reviewResult: 'DA_HOAN_THANH',
-        reviewNote: 'Duyệt hoàn thành hàng loạt',
         isLocked: true,
         updatedAt: serverTimestamp(),
       });
@@ -1857,10 +2277,14 @@ export async function addSubtask(
   actor: UserProfile
 ): Promise<void> {
   const id = makeId('sub');
+  const cleanTitle = title.trim().slice(0, 200);
   try {
+    const spaceKey = await getOrInitSpaceAesKey(getActiveSpaceId());
+    const encryptedSubtask = await encryptJsonPayload(spaceKey, { title: cleanTitle });
     await setDoc(doc(db, 'tasks', task.id, 'subtasks', id), {
       id,
-      title: title.trim().slice(0, 200),
+      title: ENCRYPTED_PLACEHOLDER,
+      encryptedSubtask,
       isDone: false,
       createdBy: actor.uid,
       taskParticipantIds: task.participantIds.slice(0, 50),
@@ -1885,6 +2309,20 @@ export async function toggleSubtask(
   }
 }
 
+export async function deleteSubtask(
+  task: TaskItem,
+  subtaskId: string
+): Promise<void> {
+  if (task.isLocked) {
+    throw new Error('Công việc đã khóa, không thể xóa đầu việc con.');
+  }
+  try {
+    await deleteDoc(doc(db, 'tasks', task.id, 'subtasks', subtaskId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `tasks/${task.id}/subtasks/${subtaskId}`);
+  }
+}
+
 export async function addTaskComment(
   task: TaskItem,
   content: string,
@@ -1892,12 +2330,20 @@ export async function addTaskComment(
   actor: UserProfile
 ): Promise<void> {
   const id = makeId('cmt');
+  const cleanAuthor = (actor.fullName || 'Nhân sự').trim().slice(0, 120) || 'Nhân sự';
+  const cleanContent = content.trim().slice(0, 2000);
   try {
+    const spaceKey = await getOrInitSpaceAesKey(getActiveSpaceId());
+    const encryptedComment = await encryptJsonPayload(spaceKey, {
+      authorName: cleanAuthor,
+      content: cleanContent,
+    });
     await setDoc(doc(db, 'tasks', task.id, 'comments', id), {
       id,
       authorId: actor.uid,
-      authorName: (actor.fullName || 'Nhân sự').trim().slice(0, 120) || 'Nhân sự',
-      content: content.trim().slice(0, 2000),
+      authorName: ENCRYPTED_PLACEHOLDER,
+      content: ENCRYPTED_PLACEHOLDER,
+      encryptedComment,
       mentions: mentions.slice(0, 20),
       taskParticipantIds: task.participantIds.slice(0, 50),
       createdAt: serverTimestamp(),
@@ -1945,13 +2391,23 @@ export async function saveProject(params: {
       ).slice(0, 50)
     : existing.memberIds;
 
+  const cleanCode = input.code.trim().toUpperCase().slice(0, 32);
+  const cleanName = input.name.trim().slice(0, 160);
+  const cleanDesc = input.description.trim().slice(0, 2000);
+
   try {
+    const spaceKey = await getOrInitSpaceAesKey(getActiveSpaceId());
+    const encryptedProject = await encryptJsonPayload(spaceKey, {
+      name: cleanName,
+      description: cleanDesc,
+    });
     const batch = writeBatch(db);
     if (existing) {
       batch.update(doc(db, 'projects', id), {
-        code: input.code.trim().toUpperCase().slice(0, 32),
-        name: input.name.trim().slice(0, 160),
-        description: input.description.trim().slice(0, 2000),
+        code: cleanCode,
+        name: ENCRYPTED_PLACEHOLDER,
+        description: '',
+        encryptedProject,
         startDate: input.startDate,
         expectedEndDate: input.expectedEndDate,
         status: input.status,
@@ -1980,9 +2436,10 @@ export async function saveProject(params: {
     } else {
       batch.set(doc(db, 'projects', id), {
         id,
-        code: input.code.trim().toUpperCase().slice(0, 32),
-        name: input.name.trim().slice(0, 160),
-        description: input.description.trim().slice(0, 2000),
+        code: cleanCode,
+        name: ENCRYPTED_PLACEHOLDER,
+        description: '',
+        encryptedProject,
         startDate: input.startDate,
         expectedEndDate: input.expectedEndDate,
         status: input.status,
@@ -2010,7 +2467,7 @@ export async function saveProject(params: {
       action: existing ? 'Cập nhật dự án' : 'Tạo dự án',
       targetType: 'project',
       targetId: id,
-      detail: `${existing ? 'Cập nhật' : 'Tạo mới'} dự án ${input.code.toUpperCase()} - ${input.name} (${memberIds.length} thành viên)`,
+      detail: `${existing ? 'Cập nhật' : 'Tạo mới'} dự án ${cleanCode} - ${cleanName} (${memberIds.length} thành viên)`,
       allUsers,
     });
   } catch (error) {
@@ -2237,13 +2694,16 @@ export async function saveWorkLog(params: {
   const cleanProgress = Math.min(100, Math.max(0, Number(progressPercent) || 0));
 
   try {
+    const spaceKey = await getOrInitSpaceAesKey(getActiveSpaceId());
+    const encryptedWorkLog = await encryptJsonPayload(spaceKey, { note: cleanNote });
     if (existingId) {
       await updateDoc(doc(db, 'workLogs', existingId), {
         taskId: task.id,
         projectId: task.projectId || '',
         hours: cleanHours,
         progressPercent: cleanProgress,
-        note: cleanNote,
+        note: ENCRYPTED_PLACEHOLDER,
+        encryptedWorkLog,
         viewerIds,
         updatedAt: serverTimestamp(),
       });
@@ -2257,7 +2717,8 @@ export async function saveWorkLog(params: {
         workDateNum: dateStrToNum(workDate),
         hours: cleanHours,
         progressPercent: cleanProgress,
-        note: cleanNote,
+        note: ENCRYPTED_PLACEHOLDER,
+        encryptedWorkLog,
         viewerIds,
         departmentId: getActiveSpaceId(),
         createdAt: serverTimestamp(),
@@ -2278,13 +2739,17 @@ export async function unlockWorkLogDate(params: {
 }): Promise<void> {
   const { targetUser, workDate, reason, actor, allUsers } = params;
   const id = `${targetUser.uid}_${workDate}`;
+  const cleanReason = reason.trim().slice(0, 500) || 'Mở khóa log work';
   try {
+    const spaceKey = await getOrInitSpaceAesKey(getActiveSpaceId());
+    const encryptedUnlock = await encryptJsonPayload(spaceKey, { reason: cleanReason });
     await setDoc(doc(db, 'workLogUnlocks', id), {
       id,
       userId: targetUser.uid,
       workDate,
       unlockedBy: actor.uid,
-      reason: reason.trim().slice(0, 500),
+      reason: ENCRYPTED_PLACEHOLDER,
+      encryptedUnlock,
       departmentId: getActiveSpaceId(),
       unlockedAt: serverTimestamp(),
     });
@@ -2293,7 +2758,7 @@ export async function unlockWorkLogDate(params: {
       action: 'Mở khóa log work',
       targetType: 'workLogUnlock',
       targetId: id,
-      detail: `Mở khóa ngày ${workDate} cho ${targetUser.fullName}. Lý do: ${reason.trim()}`,
+      detail: `Mở khóa ngày ${workDate} cho ${targetUser.fullName}. Lý do: ${cleanReason}`,
       allUsers,
     });
   } catch (error) {
@@ -2726,12 +3191,19 @@ export async function createGroupByAdmin(params: {
     ])
   ).slice(0, 50);
 
+  const cleanDescription = description.trim().slice(0, 500);
   try {
+    const spaceKey = await getOrInitSpaceAesKey(getActiveSpaceId());
+    const encryptedGroup = await encryptJsonPayload(spaceKey, {
+      name: cleanName,
+      description: cleanDescription,
+    });
     await setDoc(doc(db, 'groups', id), {
       id,
       code: cleanCode,
-      name: cleanName,
-      description: description.trim().slice(0, 500),
+      name: ENCRYPTED_PLACEHOLDER,
+      description: '',
+      encryptedGroup,
       leaderId: leaderId || '',
       memberUids: cleanMemberUids,
       departmentId: getActiveSpaceId(),
@@ -2805,11 +3277,18 @@ export async function saveGroupByAdmin(params: {
 
   const nextMemberSet = new Set(cleanMemberUids);
 
+  const cleanDescription = description.trim().slice(0, 500);
   try {
+    const spaceKey = await getOrInitSpaceAesKey(getActiveSpaceId());
+    const encryptedGroup = await encryptJsonPayload(spaceKey, {
+      name: cleanName,
+      description: cleanDescription,
+    });
     await updateDoc(doc(db, 'groups', group.id), {
       code: cleanCode,
-      name: cleanName,
-      description: description.trim().slice(0, 500),
+      name: ENCRYPTED_PLACEHOLDER,
+      description: '',
+      encryptedGroup,
       leaderId: leaderId || '',
       memberUids: cleanMemberUids,
       updatedAt: serverTimestamp(),
@@ -3529,5 +4008,178 @@ export async function deduplicateDuplicateUsersBySuperAdmin(params: {
     handleFirestoreError(error, OperationType.DELETE, `users/deduplicate/${username}`);
   }
 }
+
+export async function encryptAllExistingDataByAdmin(
+  actor: UserProfile,
+  allUsers: UserProfile[]
+): Promise<{
+  groups: number;
+  projects: number;
+  tasks: number;
+  subtasks: number;
+  workLogs: number;
+  unlocks: number;
+}> {
+  const spaceId = getActiveSpaceId();
+  const spaceKey = await getOrInitSpaceAesKey(spaceId);
+  const counts = {
+    groups: 0,
+    projects: 0,
+    tasks: 0,
+    subtasks: 0,
+    workLogs: 0,
+    unlocks: 0,
+  };
+
+  try {
+    const [grpSnap, prjSnap, tskSnap, wlSnap, ulSnap] = await Promise.all([
+      getDocs(query(collection(db, 'groups'), where('departmentId', '==', spaceId))),
+      getDocs(query(collection(db, 'projects'), where('departmentId', '==', spaceId))),
+      getDocs(query(collection(db, 'tasks'), where('departmentId', '==', spaceId))),
+      getDocs(query(collection(db, 'workLogs'), where('departmentId', '==', spaceId))),
+      getDocs(query(collection(db, 'workLogUnlocks'), where('departmentId', '==', spaceId))),
+    ]);
+
+    const ops: Array<(b: WriteBatch) => void> = [];
+    const subOps: Array<(b: WriteBatch) => void> = [];
+
+    for (const d of grpSnap.docs) {
+      const raw = d.data() as Record<string, unknown>;
+      if (typeof raw.encryptedGroup === 'string' && raw.name === ENCRYPTED_PLACEHOLDER) continue;
+      const dec = await decodeWorkGroupDoc(raw, spaceKey);
+      const encryptedGroup = await encryptJsonPayload(spaceKey, {
+        name: dec.name.trim().slice(0, 120) || dec.code,
+        description: (dec.description || '').trim().slice(0, 500),
+      });
+      ops.push((b) =>
+        b.update(d.ref, {
+          name: ENCRYPTED_PLACEHOLDER,
+          description: '',
+          encryptedGroup,
+          updatedAt: serverTimestamp(),
+        })
+      );
+      counts.groups += 1;
+    }
+
+    for (const d of prjSnap.docs) {
+      const raw = d.data() as Record<string, unknown>;
+      if (typeof raw.encryptedProject === 'string' && raw.name === ENCRYPTED_PLACEHOLDER) continue;
+      const dec = await decodeProjectDoc(raw, spaceKey);
+      const encryptedProject = await encryptJsonPayload(spaceKey, {
+        name: dec.name.trim().slice(0, 160) || dec.code,
+        description: (dec.description || '').trim().slice(0, 2000),
+      });
+      ops.push((b) =>
+        b.update(d.ref, {
+          name: ENCRYPTED_PLACEHOLDER,
+          description: '',
+          encryptedProject,
+          updatedAt: serverTimestamp(),
+        })
+      );
+      counts.projects += 1;
+    }
+
+    for (const d of tskSnap.docs) {
+      const raw = d.data() as Record<string, unknown>;
+      if (typeof raw.encryptedTask !== 'string' || raw.title !== ENCRYPTED_PLACEHOLDER) {
+        const dec = await decodeTaskDoc(raw, spaceKey);
+        const enc = await buildEncryptedTaskFields(spaceKey, {
+          title: dec.title,
+          description: dec.description,
+          submissionNote: dec.submissionNote,
+          reviewNote: dec.reviewNote,
+        });
+        ops.push((b) =>
+          b.update(d.ref, {
+            ...enc,
+            updatedAt: serverTimestamp(),
+          })
+        );
+        counts.tasks += 1;
+      }
+
+      const subSnap = await getDocs(collection(db, 'tasks', d.id, 'subtasks'));
+      for (const sd of subSnap.docs) {
+        const sRaw = sd.data() as Record<string, unknown>;
+        if (typeof sRaw.encryptedSubtask === 'string' && sRaw.title === ENCRYPTED_PLACEHOLDER) {
+          continue;
+        }
+        const sDec = await decodeSubtaskDoc(sRaw, spaceKey);
+        const encryptedSubtask = await encryptJsonPayload(spaceKey, {
+          title: sDec.title.trim().slice(0, 200) || 'Đầu việc con',
+        });
+        subOps.push((b) =>
+          b.update(sd.ref, {
+            title: ENCRYPTED_PLACEHOLDER,
+            encryptedSubtask,
+          })
+        );
+        counts.subtasks += 1;
+      }
+    }
+
+    for (const d of wlSnap.docs) {
+      const raw = d.data() as Record<string, unknown>;
+      if (typeof raw.encryptedWorkLog === 'string' && raw.note === ENCRYPTED_PLACEHOLDER) continue;
+      const dec = await decodeWorkLogDoc(raw, spaceKey);
+      const encryptedWorkLog = await encryptJsonPayload(spaceKey, {
+        note: dec.note.trim().slice(0, 1000) || 'Nhật ký làm việc',
+      });
+      ops.push((b) =>
+        b.update(d.ref, {
+          note: ENCRYPTED_PLACEHOLDER,
+          encryptedWorkLog,
+          updatedAt: serverTimestamp(),
+        })
+      );
+      counts.workLogs += 1;
+    }
+
+    for (const d of ulSnap.docs) {
+      const raw = d.data() as Record<string, unknown>;
+      if (typeof raw.encryptedUnlock === 'string' && raw.reason === ENCRYPTED_PLACEHOLDER) continue;
+      const dec = await decodeWorkLogUnlockDoc(raw, spaceKey);
+      const encryptedUnlock = await encryptJsonPayload(spaceKey, {
+        reason: dec.reason.trim().slice(0, 500) || 'Mở khóa log work',
+      });
+      ops.push((b) =>
+        b.update(d.ref, {
+          reason: ENCRYPTED_PLACEHOLDER,
+          encryptedUnlock,
+        })
+      );
+      counts.unlocks += 1;
+    }
+
+    if (ops.length > 0) await runBatchOps(ops);
+    if (subOps.length > 0) await runBatchOps(subOps, 8);
+
+    const total =
+      counts.groups +
+      counts.projects +
+      counts.tasks +
+      counts.subtasks +
+      counts.workLogs +
+      counts.unlocks;
+
+    if (total > 0) {
+      await logSystemAudit({
+        actor,
+        action: 'Mã hóa dữ liệu AES-256-GCM',
+        targetType: 'system',
+        targetId: spaceId,
+        detail: `Đã mã hóa bổ sung ${total} bản ghi (${counts.tasks} công việc, ${counts.subtasks} đầu việc con, ${counts.projects} dự án, ${counts.groups} nhóm, ${counts.workLogs} log work, ${counts.unlocks} mở khóa)`,
+        allUsers,
+      });
+    }
+
+    return counts;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `${spaceId}/encryptAll`);
+  }
+}
+
 
 

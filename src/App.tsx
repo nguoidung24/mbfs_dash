@@ -46,7 +46,13 @@ import {
   OperationType,
 } from './lib/firebase';
 import {
+  decodeProjects,
+  decodeSystemAuditLogs,
+  decodeTasks,
   decodeUserProfiles,
+  decodeWorkGroups,
+  decodeWorkLogs,
+  decodeWorkLogUnlocks,
   logoutSession,
   restoreCurrentSession,
 } from './lib/firestoreService';
@@ -252,11 +258,13 @@ function AppContent() {
     const unsubGroups = onSnapshot(
       query(collection(db, 'groups'), where('departmentId', '==', spaceId)),
       (snap) => {
-        setGroups(
-          snap.docs
-            .map((d) => d.data() as WorkGroup)
-            .sort((a, b) => a.code.localeCompare(b.code))
-        );
+        decodeWorkGroups(
+          snap.docs.map((d) => d.data() as Record<string, unknown>),
+          spaceId
+        ).then((decoded) => {
+          if (cancelled) return;
+          setGroups(decoded.sort((a, b) => a.code.localeCompare(b.code)));
+        });
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'groups')
     );
@@ -264,7 +272,13 @@ function AppContent() {
     const unsubProjects = onSnapshot(
       query(collection(db, 'projects'), where('departmentId', '==', spaceId)),
       (snap) => {
-        setProjects(snap.docs.map((d) => d.data() as Project));
+        decodeProjects(
+          snap.docs.map((d) => d.data() as Record<string, unknown>),
+          spaceId
+        ).then((decoded) => {
+          if (cancelled) return;
+          setProjects(decoded);
+        });
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'projects')
     );
@@ -272,7 +286,13 @@ function AppContent() {
     const unsubTasks = onSnapshot(
       query(collection(db, 'tasks'), where('departmentId', '==', spaceId)),
       (snap) => {
-        setTasks(snap.docs.map((d) => d.data() as TaskItem));
+        decodeTasks(
+          snap.docs.map((d) => d.data() as Record<string, unknown>),
+          spaceId
+        ).then((decoded) => {
+          if (cancelled) return;
+          setTasks(decoded);
+        });
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'tasks')
     );
@@ -280,7 +300,13 @@ function AppContent() {
     const unsubWorkLogs = onSnapshot(
       query(collection(db, 'workLogs'), where('departmentId', '==', spaceId)),
       (snap) => {
-        setWorkLogs(snap.docs.map((d) => d.data() as WorkLog));
+        decodeWorkLogs(
+          snap.docs.map((d) => d.data() as Record<string, unknown>),
+          spaceId
+        ).then((decoded) => {
+          if (cancelled) return;
+          setWorkLogs(decoded);
+        });
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'workLogs')
     );
@@ -288,7 +314,13 @@ function AppContent() {
     const unsubUnlocks = onSnapshot(
       query(collection(db, 'workLogUnlocks'), where('departmentId', '==', spaceId)),
       (snap) => {
-        setUnlocks(snap.docs.map((d) => d.data() as WorkLogUnlock));
+        decodeWorkLogUnlocks(
+          snap.docs.map((d) => d.data() as Record<string, unknown>),
+          spaceId
+        ).then((decoded) => {
+          if (cancelled) return;
+          setUnlocks(decoded);
+        });
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'workLogUnlocks')
     );
@@ -306,7 +338,13 @@ function AppContent() {
     const unsubAudits = onSnapshot(
       query(collection(db, 'auditLogs'), where('departmentId', '==', spaceId)),
       (snap) => {
-        setAuditLogs(snap.docs.map((d) => d.data() as SystemAuditLog));
+        decodeSystemAuditLogs(
+          snap.docs.map((d) => d.data() as Record<string, unknown>),
+          spaceId
+        ).then((decoded) => {
+          if (cancelled) return;
+          setAuditLogs(decoded);
+        });
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'auditLogs')
     );

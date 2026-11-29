@@ -9,7 +9,7 @@ import {
   UserProfile,
 } from '../types/domain';
 import { reviewTaskDecision, updateTaskProgressOrSubmit } from '../lib/firestoreService';
-import { canReviewTask } from '../lib/rbac';
+import { canApproveTask, canReviewTask } from '../lib/rbac';
 import {
   filterTasksByDateRange,
   formatDisplayDate,
@@ -98,9 +98,15 @@ export function KanbanBoard({
     const isAssignee = task.assigneeId === currentUser.uid;
 
     if (targetStatus === 'HOAN_THANH') {
-      if (!isReviewer) {
+      if (task.reviewerId !== currentUser.uid) {
         setErrorBanner(
-          'Chuyên viên không được tự chuyển công việc sang "Hoàn thành". Vui lòng chuyển sang "Đã nộp - Chờ xác nhận" để nộp kết quả.'
+          'Chỉ "Người xác nhận" của công việc mới có thể xác nhận hoàn thành.'
+        );
+        return;
+      }
+      if (task.status !== 'CHO_XAC_NHAN' || task.submissionStatus !== 'DA_NOP') {
+        setErrorBanner(
+          'Công việc phải đi theo các bước: cần nộp kết quả ("Đã nộp - Chờ xác nhận") trước khi xác nhận hoàn thành.'
         );
         return;
       }
@@ -116,6 +122,10 @@ export function KanbanBoard({
     if (targetStatus === 'CHUA_HOAN_THANH') {
       if (!isReviewer) {
         setErrorBanner('Chỉ cấp trên / người xác nhận mới được trả lại trạng thái "Chưa hoàn thành".');
+        return;
+      }
+      if (task.status !== 'CHO_XAC_NHAN' || task.submissionStatus !== 'DA_NOP') {
+        setErrorBanner('Chỉ có thể trả lại công việc sau khi đã được nộp kết quả ("Đã nộp - Chờ xác nhận").');
         return;
       }
       setPendingTransition({ task, targetStatus });
@@ -396,7 +406,19 @@ export function KanbanBoard({
                                 Hiện tại: {EFFECTIVE_TASK_STATUS_LABELS[effectiveStatus]}
                               </option>
                             )}
-                            {MANUAL_KANBAN_TARGETS.map((st) => (
+                            {MANUAL_KANBAN_TARGETS.filter((st) => {
+                              if (st === 'HOAN_THANH') {
+                                return canApproveTask(currentUser, task);
+                              }
+                              if (st === 'CHUA_HOAN_THANH') {
+                                return (
+                                  canReviewTask(currentUser, task, projects) &&
+                                  task.status === 'CHO_XAC_NHAN' &&
+                                  task.submissionStatus === 'DA_NOP'
+                                );
+                              }
+                              return true;
+                            }).map((st) => (
                               <option key={st} value={st}>
                                 Chuyển: {EFFECTIVE_TASK_STATUS_LABELS[st]}
                               </option>

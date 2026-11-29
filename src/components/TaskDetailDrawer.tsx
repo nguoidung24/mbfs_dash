@@ -5,12 +5,12 @@ import {
   Edit3,
   History,
   Lock,
-  MessageSquare,
   Plus,
   RotateCcw,
   Send,
   ShieldCheck,
   Square,
+  Trash2,
   X,
   XCircle,
 } from 'lucide-react';
@@ -19,7 +19,6 @@ import {
   REVIEW_RESULT_LABELS,
   SUBMISSION_STATUS_LABELS,
   TaskAuditLog,
-  TaskComment,
   TaskItem,
   TaskSubtask,
   UserProfile,
@@ -28,12 +27,20 @@ import {
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   addSubtask,
-  addTaskComment,
+  decodeSubtasks,
+  decodeTaskAuditLogs,
+  deleteSubtask,
   reviewTaskDecision,
   toggleSubtask,
   updateTaskProgressOrSubmit,
 } from '../lib/firestoreService';
-import { canCancelTask, canEditTaskMetadata, canReviewTask, isLeadershipUser } from '../lib/rbac';
+import {
+  canApproveTask,
+  canCancelTask,
+  canEditTaskMetadata,
+  canReviewTask,
+  isLeadershipUser,
+} from '../lib/rbac';
 import {
   formatDisplayDate,
   formatTimestamp,
@@ -68,12 +75,10 @@ export function TaskDetailDrawer({
   onNotify,
 }: TaskDetailDrawerProps) {
   const [subtasks, setSubtasks] = useState<TaskSubtask[]>([]);
-  const [comments, setComments] = useState<TaskComment[]>([]);
   const [auditLogs, setAuditLogs] = useState<TaskAuditLog[]>([]);
   const [activeTab, setActiveTab] = useState<'DETAILS' | 'HISTORY'>('DETAILS');
 
   const [newSubtask, setNewSubtask] = useState('');
-  const [commentText, setCommentText] = useState('');
 
   const [submitNote, setSubmitNote] = useState('');
   const [showSubmitBox, setShowSubmitBox] = useState(false);
@@ -97,6 +102,9 @@ export function TaskDetailDrawer({
     setReviewNote('');
     setSubmitNote('');
 
+    let cancelled = false;
+    const spaceId = task.departmentId;
+
     const subQ = query(
       collection(db, 'tasks', task.id, 'subtasks'),
       orderBy('createdAt', 'asc')
@@ -104,21 +112,15 @@ export function TaskDetailDrawer({
     const unsubSub = onSnapshot(
       subQ,
       (snap) => {
-        setSubtasks(snap.docs.map((d) => d.data() as TaskSubtask));
+        decodeSubtasks(
+          snap.docs.map((d) => d.data() as Record<string, unknown>),
+          spaceId
+        ).then((decoded) => {
+          if (cancelled) return;
+          setSubtasks(decoded);
+        });
       },
       (err) => handleFirestoreError(err, OperationType.LIST, `tasks/${task.id}/subtasks`)
-    );
-
-    const cmtQ = query(
-      collection(db, 'tasks', task.id, 'comments'),
-      orderBy('createdAt', 'asc')
-    );
-    const unsubCmt = onSnapshot(
-      cmtQ,
-      (snap) => {
-        setComments(snap.docs.map((d) => d.data() as TaskComment));
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, `tasks/${task.id}/comments`)
     );
 
     const audQ = query(
@@ -128,14 +130,20 @@ export function TaskDetailDrawer({
     const unsubAud = onSnapshot(
       audQ,
       (snap) => {
-        setAuditLogs(snap.docs.map((d) => d.data() as TaskAuditLog));
+        decodeTaskAuditLogs(
+          snap.docs.map((d) => d.data() as Record<string, unknown>),
+          spaceId
+        ).then((decoded) => {
+          if (cancelled) return;
+          setAuditLogs(decoded);
+        });
       },
       (err) => handleFirestoreError(err, OperationType.LIST, `tasks/${task.id}/auditLogs`)
     );
 
     return () => {
+      cancelled = true;
       unsubSub();
-      unsubCmt();
       unsubAud();
     };
   }, [task?.id]);
@@ -155,27 +163,10 @@ export function TaskDetailDrawer({
   const statusDetail = getTaskStatusDetail(task, users);
   const isAssignee = task.assigneeId === currentUser.uid;
   const canReview = canReviewTask(currentUser, task, projects, groups);
+  const canApprove = canApproveTask(currentUser, task);
   const canEdit = canEditTaskMetadata(currentUser, task, projects, groups);
   const canCancel = canCancelTask(currentUser, task, projects, groups);
   const canReopen = task.isLocked && (isLeadershipUser(currentUser) || task.reviewerId === currentUser.uid);
-
-  async function handleStartWork() {
-    if (!task) return;
-    setBusy(true);
-    setActionError('');
-    try {
-      await updateTaskProgressOrSubmit({
-        task,
-        actor: currentUser,
-        nextStatus: 'DANG_THUC_HIEN',
-      });
-      onNotify('Đã chuyển sang Đang thực hiện.');
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Lỗi cập nhật trạng thái.');
-    } finally {
-      setBusy(false);
-    }
-  }
 
   async function handleSubmitResult(e: React.FormEvent) {
     e.preventDefault();
@@ -302,14 +293,14 @@ export function TaskDetailDrawer({
     setNewSubtask('');
   }
 
-  async function handleAddComment(e: React.FormEvent) {
-    e.preventDefault();
-    if (!task || !commentText.trim()) return;
-    const mentions = users
-      .filter((u) => commentText.includes(`@${u.fullName}`))
-      .map((u) => u.uid);
-    await addTaskComment(task, commentText, mentions, currentUser);
-    setCommentText('');
+  async function handleDeleteSubtask(subtaskId: string) {
+    if (!task || task.isLocked || busy) return;
+    setActionError('');
+    try {
+      await deleteSubtask(task, subtaskId);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Không thể xóa đầu việc con.');
+    }
   }
 
   return (
@@ -447,21 +438,6 @@ export function TaskDetailDrawer({
             <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200">
               {!task.isLocked &&
                 isAssignee &&
-                (task.status === 'MOI' ||
-                  task.status === 'CHUA_HOAN_THANH' ||
-                  task.status === 'TAM_HOAN') && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={handleStartWork}
-                    className="min-h-[38px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium text-blue-700 bg-white border border-blue-200 rounded-lg hover:bg-blue-50 whitespace-nowrap"
-                  >
-                    Bắt đầu thực hiện
-                  </button>
-                )}
-
-              {!task.isLocked &&
-                isAssignee &&
                 task.status !== 'CHO_XAC_NHAN' &&
                 task.status !== 'HUY' &&
                 task.status !== 'HUY_CHO_XAC_NHAN' && (
@@ -502,32 +478,41 @@ export function TaskDetailDrawer({
                 </>
               )}
 
+              {canApprove && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleApprove}
+                  className="inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 whitespace-nowrap"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  Xác nhận hoàn thành
+                </button>
+              )}
+
               {!task.isLocked &&
                 canReview &&
-                task.status !== 'HUY' &&
-                task.status !== 'HUY_CHO_XAC_NHAN' && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={handleApprove}
-                      className="inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 whitespace-nowrap"
-                    >
-                      <ShieldCheck className="w-3.5 h-3.5" />
-                      Xác nhận hoàn thành
-                    </button>
-                    {task.submissionStatus === 'DA_NOP' && task.status === 'CHO_XAC_NHAN' && (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => setReviewAction('REJECT')}
-                        className="inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 whitespace-nowrap"
-                      >
-                        <XCircle className="w-3.5 h-3.5" />
-                        Trả lại (Chưa hoàn thành)
-                      </button>
-                    )}
-                  </>
+                task.submissionStatus === 'DA_NOP' &&
+                task.status === 'CHO_XAC_NHAN' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setReviewAction('REJECT')}
+                    className="inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 whitespace-nowrap"
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    Trả lại (Chưa hoàn thành)
+                  </button>
+                )}
+
+              {!task.isLocked &&
+                task.status === 'CHO_XAC_NHAN' &&
+                task.submissionStatus === 'DA_NOP' &&
+                canReview &&
+                !canApprove && (
+                  <span className="text-[11px] text-slate-500">
+                    Chỉ người xác nhận ({reviewer?.fullName || '—'}) mới có quyền xác nhận hoàn thành
+                  </span>
                 )}
 
               {canReopen && (
@@ -696,7 +681,7 @@ export function TaskDetailDrawer({
                   : 'border-transparent text-slate-500 hover:text-slate-900'
               }`}
             >
-              Thông tin & Trao đổi
+              Thông tin chi tiết
             </button>
             <button
               type="button"
@@ -825,22 +810,41 @@ export function TaskDetailDrawer({
                 </h3>
                 <div className="space-y-1.5">
                   {subtasks.map((sub) => (
-                    <button
+                    <div
                       key={sub.id}
-                      type="button"
-                      disabled={task.isLocked}
-                      onClick={() => toggleSubtask(task, sub.id, !sub.isDone)}
-                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg border border-slate-200 text-left text-sm hover:bg-slate-50 disabled:opacity-70"
+                      className="flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 hover:bg-slate-50"
                     >
-                      {sub.isDone ? (
-                        <CheckSquare className="w-4 h-4 text-emerald-600 shrink-0" />
-                      ) : (
-                        <Square className="w-4 h-4 text-slate-400 shrink-0" />
+                      <button
+                        type="button"
+                        disabled={task.isLocked}
+                        onClick={() => toggleSubtask(task, sub.id, !sub.isDone)}
+                        className="flex-1 flex items-center gap-2.5 text-left text-sm disabled:opacity-70 min-w-0"
+                      >
+                        {sub.isDone ? (
+                          <CheckSquare className="w-4 h-4 text-emerald-600 shrink-0" />
+                        ) : (
+                          <Square className="w-4 h-4 text-slate-400 shrink-0" />
+                        )}
+                        <span
+                          className={
+                            sub.isDone ? 'line-through text-slate-400 break-words' : 'text-slate-800 break-words'
+                          }
+                        >
+                          {sub.title}
+                        </span>
+                      </button>
+                      {!task.isLocked && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSubtask(sub.id)}
+                          aria-label={`Xóa đầu việc con ${sub.title}`}
+                          title="Xóa đầu việc con"
+                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       )}
-                      <span className={sub.isDone ? 'line-through text-slate-400' : 'text-slate-800'}>
-                        {sub.title}
-                      </span>
-                    </button>
+                    </div>
                   ))}
                 </div>
                 {!task.isLocked && (
@@ -861,45 +865,6 @@ export function TaskDetailDrawer({
                     </button>
                   </form>
                 )}
-              </div>
-
-              {/* Comments */}
-              <div className="space-y-3 pt-2 border-t border-slate-200">
-                <h3 className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-                  <MessageSquare className="w-3.5 h-3.5" />
-                  Trao đổi & Bình luận ({comments.length})
-                </h3>
-                <div className="space-y-2.5">
-                  {comments.map((c) => (
-                    <div key={c.id} className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-slate-900">{c.authorName}</span>
-                        <span className="text-slate-400 tabular-nums">
-                          {formatTimestamp(c.createdAt)}
-                        </span>
-                      </div>
-                      <p className="text-sm text-slate-700 whitespace-pre-line">{c.content}</p>
-                    </div>
-                  ))}
-                </div>
-                <form onSubmit={handleAddComment} className="space-y-2">
-                  <textarea
-                    rows={2}
-                    value={commentText}
-                    onChange={(e) => setCommentText(e.target.value)}
-                    placeholder="Nhập bình luận hoặc dùng @Tên nhân sự để nhắc tên..."
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-blue-700"
-                  />
-                  <div className="flex justify-end">
-                    <button
-                      type="submit"
-                      disabled={!commentText.trim()}
-                      className="px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-40"
-                    >
-                      Gửi bình luận
-                    </button>
-                  </div>
-                </form>
               </div>
             </div>
           ) : (

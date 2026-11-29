@@ -268,6 +268,26 @@ export function canAssignToOthers(actor: UserProfile | null | undefined, project
   return false;
 }
 
+export function isTaskDesignatedReviewer(
+  actor: UserProfile | null | undefined,
+  task: TaskItem
+): boolean {
+  if (!actor || !actor.isActive) return false;
+  return task.reviewerId === actor.uid;
+}
+
+export function canApproveTask(
+  actor: UserProfile | null | undefined,
+  task: TaskItem
+): boolean {
+  if (!isTaskDesignatedReviewer(actor, task)) return false;
+  return (
+    !task.isLocked &&
+    task.status === 'CHO_XAC_NHAN' &&
+    task.submissionStatus === 'DA_NOP'
+  );
+}
+
 export function canReviewTask(
   actor: UserProfile | null | undefined,
   task: TaskItem,

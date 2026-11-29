@@ -44,6 +44,7 @@ import {
   createGroupByAdmin,
   deduplicateDuplicateUsersBySuperAdmin,
   deleteGroupByAdmin,
+  encryptAllExistingDataByAdmin,
   fetchUserEmailForAdmin,
   GoogleDbAdminUser,
   saveGroupByAdmin,
@@ -142,6 +143,7 @@ export function AdminView({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [exporting, setExporting] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [encryptingData, setEncryptingData] = useState(false);
   const [importResult, setImportResult] = useState<ImportSummary | null>(null);
   const [dataError, setDataError] = useState('');
   const [wipeModalOpen, setWipeModalOpen] = useState(false);
@@ -551,6 +553,34 @@ export function AdminView({
       setDataError(err instanceof Error ? err.message : 'Không thể xóa dữ liệu.');
     } finally {
       setWiping(false);
+    }
+  }
+
+  async function handleEncryptExistingData() {
+    setDataError('');
+    setEncryptingData(true);
+    try {
+      const counts = await encryptAllExistingDataByAdmin(currentUser, users);
+      const total =
+        counts.groups +
+        counts.projects +
+        counts.tasks +
+        counts.subtasks +
+        counts.workLogs +
+        counts.unlocks;
+      if (total === 0) {
+        onNotify('Toàn bộ dữ liệu hiện có đã được mã hóa AES-256-GCM đầy đủ.');
+      } else {
+        onNotify(
+          `Đã mã hóa AES-256-GCM ${total} bản ghi (${counts.tasks} việc, ${counts.subtasks} đầu việc con, ${counts.projects} dự án, ${counts.groups} nhóm, ${counts.workLogs} log work, ${counts.unlocks} mở khóa).`
+        );
+      }
+    } catch (err) {
+      setDataError(
+        err instanceof Error ? err.message : 'Không thể mã hóa dữ liệu hiện có.'
+      );
+    } finally {
+      setEncryptingData(false);
     }
   }
 
@@ -1330,6 +1360,38 @@ export function AdminView({
                 {importing ? 'Đang nạp dữ liệu...' : 'Chọn file Excel (.xlsx) để Import'}
               </button>
             </div>
+          </div>
+
+          {/* Encrypt Existing Plaintext Data (AES-256-GCM) */}
+          <div
+            className={`bg-white border border-blue-200 rounded-xl p-6 space-y-4 transition-opacity ${
+              isDbAdminUnlocked ? '' : 'opacity-60'
+            }`}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Mã hóa toàn bộ dữ liệu hiện có (AES-256-GCM)
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Quét và mã hóa bổ sung các bản ghi cũ chưa được mã hóa (công việc, đầu việc con, dự án, nhóm việc, nhật ký làm việc và lý do mở khóa) bằng khóa AES-256-GCM của DAMA2. Dữ liệu mới tạo đã tự động được mã hóa mặc định.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={!isDbAdminUnlocked || encryptingData}
+              onClick={handleEncryptExistingData}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50"
+            >
+              <Shield className="w-4 h-4" />
+              {encryptingData
+                ? 'Đang mã hóa dữ liệu...'
+                : 'Mã hóa toàn bộ dữ liệu hiện có (AES-256-GCM)'}
+            </button>
           </div>
 
           {/* Danger Zone: Wipe All Data */}

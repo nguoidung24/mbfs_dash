@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { CheckCheck, Clock, Send, ShieldAlert } from 'lucide-react';
 import { Project, TaskItem, UserProfile, WorkGroup } from '../types/domain';
 import { batchApproveTasks } from '../lib/firestoreService';
-import { canReviewTask } from '../lib/rbac';
+import { canApproveTask, canReviewTask } from '../lib/rbac';
 import {
   filterTasksByDateRange,
   formatDisplayDate,
@@ -68,15 +68,18 @@ export function MyWorkspaceView({
     () =>
       dateFilteredTasks.filter(
         (t) =>
-          (t.status === 'CHO_XAC_NHAN' || t.status === 'HUY_CHO_XAC_NHAN') &&
-          canReviewTask(currentUser, t, projects, groups)
+          (t.status === 'CHO_XAC_NHAN' &&
+            t.submissionStatus === 'DA_NOP' &&
+            canApproveTask(currentUser, t)) ||
+          (t.status === 'HUY_CHO_XAC_NHAN' &&
+            canReviewTask(currentUser, t, projects, groups))
       ),
     [dateFilteredTasks, currentUser, projects, groups]
   );
 
   const approvablePendingReview = useMemo(
-    () => pendingReview.filter((t) => t.status === 'CHO_XAC_NHAN'),
-    [pendingReview]
+    () => pendingReview.filter((t) => canApproveTask(currentUser, t)),
+    [pendingReview, currentUser]
   );
 
   const overdueTasks = useMemo(
@@ -308,7 +311,7 @@ export function MyWorkspaceView({
                   ? projects.find((p) => p.id === task.projectId)
                   : null;
                 const overdue = isTaskOverdue(task);
-                const canBatchSelect = task.status === 'CHO_XAC_NHAN';
+                const canBatchSelect = canApproveTask(currentUser, task);
                 return (
                   <div
                     key={task.id}
@@ -405,7 +408,7 @@ export function MyWorkspaceView({
                       ? projects.find((p) => p.id === task.projectId)
                       : null;
                     const overdue = isTaskOverdue(task);
-                    const canBatchSelect = task.status === 'CHO_XAC_NHAN';
+                    const canBatchSelect = canApproveTask(currentUser, task);
                     return (
                       <tr
                         key={task.id}

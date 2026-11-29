@@ -81,6 +81,7 @@ export interface WorkGroup {
   code: string;
   name: string;
   description?: string;
+  encryptedGroup?: string;
   leaderId: string;
   memberUids: string[];
   departmentId: string;
@@ -93,6 +94,7 @@ export interface Project {
   code: string;
   name: string;
   description?: string;
+  encryptedProject?: string;
   startDate?: string;
   expectedEndDate?: string;
   status: ProjectStatus;
@@ -116,6 +118,7 @@ export interface TaskItem {
   code: string;
   title: string;
   description?: string;
+  encryptedTask?: string;
   projectId?: string;
   groupId: string;
   creatorId: string;
@@ -144,6 +147,7 @@ export interface TaskItem {
 export interface TaskSubtask {
   id: string;
   title: string;
+  encryptedSubtask?: string;
   isDone: boolean;
   createdBy: string;
   taskParticipantIds: string[];
@@ -155,6 +159,7 @@ export interface TaskComment {
   authorId: string;
   authorName: string;
   content: string;
+  encryptedComment?: string;
   mentions?: string[];
   taskParticipantIds: string[];
   createdAt?: unknown;
@@ -166,6 +171,7 @@ export interface TaskAuditLog {
   actorName: string;
   action: string;
   detail: string;
+  encryptedLog?: string;
   taskParticipantIds: string[];
   createdAt?: unknown;
 }
@@ -180,6 +186,7 @@ export interface WorkLog {
   hours: number;
   progressPercent?: number;
   note: string;
+  encryptedWorkLog?: string;
   viewerIds: string[];
   departmentId: string;
   createdAt?: unknown;
@@ -192,6 +199,7 @@ export interface WorkLogUnlock {
   workDate: string;
   unlockedBy: string;
   reason: string;
+  encryptedUnlock?: string;
   departmentId: string;
   unlockedAt?: unknown;
 }
@@ -219,6 +227,7 @@ export interface SystemAuditLog {
   targetType: string;
   targetId: string;
   detail: string;
+  encryptedLog?: string;
   viewerIds: string[];
   departmentId: string;
   createdAt?: unknown;

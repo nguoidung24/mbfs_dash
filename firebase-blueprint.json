@@ -65,6 +65,7 @@
         "code": { "type": "string", "maxLength": 32 },
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "description": { "type": "string", "maxLength": 500 },
+        "encryptedGroup": { "type": "string", "minLength": 24, "maxLength": 8192, "pattern": "^aes256gcm\\$" },
         "leaderId": { "type": "string", "maxLength": 128 },
         "memberUids": { "type": "array" },
         "departmentId": { "type": "string", "maxLength": 64 },
@@ -82,6 +83,7 @@
         "code": { "type": "string", "minLength": 2, "maxLength": 32 },
         "name": { "type": "string", "minLength": 1, "maxLength": 160 },
         "description": { "type": "string", "maxLength": 2000 },
+        "encryptedProject": { "type": "string", "minLength": 24, "maxLength": 16384, "pattern": "^aes256gcm\\$" },
         "startDate": { "type": "string", "maxLength": 20 },
         "expectedEndDate": { "type": "string", "maxLength": 20 },
         "status": {
@@ -139,6 +141,7 @@
         "submissionNote": { "type": "string", "maxLength": 1000 },
         "reviewResult": { "type": "string", "enum": ["CHO_XAC_NHAN", "DA_HOAN_THANH", "CHUA_HOAN_THANH"] },
         "reviewNote": { "type": "string", "maxLength": 1000 },
+        "encryptedTask": { "type": "string", "minLength": 24, "maxLength": 65536, "pattern": "^aes256gcm\\$" },
         "isLocked": { "type": "boolean" },
         "assignmentPeriods": { "type": "array" },
         "participantIds": { "type": "array" },
@@ -159,6 +162,7 @@
       "properties": {
         "id": { "type": "string", "maxLength": 64 },
         "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "encryptedSubtask": { "type": "string", "minLength": 24, "maxLength": 4096, "pattern": "^aes256gcm\\$" },
         "isDone": { "type": "boolean" },
         "createdBy": { "type": "string", "maxLength": 128 },
         "taskParticipantIds": { "type": "array" },
@@ -175,6 +179,7 @@
         "authorId": { "type": "string", "maxLength": 128 },
         "authorName": { "type": "string", "maxLength": 120 },
         "content": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "encryptedComment": { "type": "string", "minLength": 24, "maxLength": 16384, "pattern": "^aes256gcm\\$" },
         "mentions": { "type": "array" },
         "taskParticipantIds": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -191,6 +196,7 @@
         "actorName": { "type": "string", "maxLength": 120 },
         "action": { "type": "string", "maxLength": 80 },
         "detail": { "type": "string", "maxLength": 1000 },
+        "encryptedLog": { "type": "string", "minLength": 24, "maxLength": 16384, "pattern": "^aes256gcm\\$" },
         "taskParticipantIds": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -210,6 +216,7 @@
         "hours": { "type": "number" },
         "progressPercent": { "type": "number" },
         "note": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "encryptedWorkLog": { "type": "string", "minLength": 24, "maxLength": 8192, "pattern": "^aes256gcm\\$" },
         "viewerIds": { "type": "array" },
         "departmentId": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -227,6 +234,7 @@
         "workDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
         "unlockedBy": { "type": "string", "maxLength": 128 },
         "reason": { "type": "string", "minLength": 3, "maxLength": 500 },
+        "encryptedUnlock": { "type": "string", "minLength": 24, "maxLength": 4096, "pattern": "^aes256gcm\\$" },
         "departmentId": { "type": "string", "maxLength": 64 },
         "unlockedAt": { "type": "string", "format": "date-time" }
       },
@@ -264,6 +272,7 @@
         "targetType": { "type": "string", "maxLength": 40 },
         "targetId": { "type": "string", "maxLength": 128 },
         "detail": { "type": "string", "maxLength": 1000 },
+        "encryptedLog": { "type": "string", "minLength": 24, "maxLength": 16384, "pattern": "^aes256gcm\\$" },
         "viewerIds": { "type": "array" },
         "departmentId": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string", "format": "date-time" }

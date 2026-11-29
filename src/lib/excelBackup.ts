@@ -34,7 +34,7 @@ import {
   WorkLog,
   WorkLogUnlock,
 } from '../types/domain';
-import { validatePasswordStrength } from './cryptoAuth';
+import { encryptJsonPayload, validatePasswordStrength } from './cryptoAuth';
 import {
   db,
   getActiveSpaceId,
@@ -45,8 +45,18 @@ import {
   provisionerAuth,
 } from './firebase';
 import {
+  buildEncryptedTaskFields,
+  decodeProjects,
+  decodeSubtaskDoc,
+  decodeSystemAuditLogs,
+  decodeTaskCommentDoc,
+  decodeTasks,
   decodeUserProfiles,
+  decodeWorkGroups,
+  decodeWorkLogs,
+  decodeWorkLogUnlocks,
   decryptPrivateEmail,
+  ENCRYPTED_PLACEHOLDER,
   encryptAccountData,
   encryptPrivateData,
   getOrInitSpaceAesKey,
@@ -57,6 +67,18 @@ import {
   runBatchOps,
 } from './firestoreService';
 import { dateStrToNum, DEFAULT_WORKING_WEEKDAYS, getVietnamNowParts } from './time';
+
+const MAX_EXCEL_FILE_BYTES = 15 * 1024 * 1024;
+const FORBIDDEN_ROW_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sanitizeSheetRow(raw: Record<string, unknown>): Record<string, unknown> {
+  const clean: Record<string, unknown> = Object.create(null);
+  for (const [k, v] of Object.entries(raw)) {
+    if (FORBIDDEN_ROW_KEYS.has(k)) continue;
+    clean[k] = v;
+  }
+  return clean;
+}
 
 const VALID_ROLES: RoleCode[] = [
   'ADMIN',
@@ -193,36 +215,40 @@ export async function exportDatabaseToExcel(actor: UserProfile): Promise<void> {
       })
     );
 
-    const groupRows = groupsSnap.docs.map((d) => {
-      const g = d.data() as WorkGroup;
-      return {
-        id: g.id,
-        code: g.code,
-        name: g.name,
-        description: g.description || '',
-        leaderId: g.leaderId || '',
-        memberUids: (g.memberUids || []).join(', '),
-      };
-    });
+    const [decodedGroups, decodedProjects, decodedTasks, decodedWorkLogs, decodedUnlocks, decodedAudits] =
+      await Promise.all([
+        decodeWorkGroups(groupsSnap.docs.map((d) => d.data() as Record<string, unknown>), spaceId),
+        decodeProjects(projectsSnap.docs.map((d) => d.data() as Record<string, unknown>), spaceId),
+        decodeTasks(tasksSnap.docs.map((d) => d.data() as Record<string, unknown>), spaceId),
+        decodeWorkLogs(workLogsSnap.docs.map((d) => d.data() as Record<string, unknown>), spaceId),
+        decodeWorkLogUnlocks(unlocksSnap.docs.map((d) => d.data() as Record<string, unknown>), spaceId),
+        decodeSystemAuditLogs(auditLogsSnap.docs.map((d) => d.data() as Record<string, unknown>), spaceId),
+      ]);
 
-    const projectRows = projectsSnap.docs.map((d) => {
-      const p = d.data() as Project;
-      return {
-        id: p.id,
-        code: p.code,
-        name: p.name,
-        description: p.description || '',
-        startDate: p.startDate || '',
-        expectedEndDate: p.expectedEndDate || '',
-        status: p.status,
-        pmId: p.pmId,
-        memberIds: (p.memberIds || []).join(', '),
-        labels: (p.labels || []).join(', '),
-        createdBy: p.createdBy,
-      };
-    });
+    const groupRows = decodedGroups.map((g) => ({
+      id: g.id,
+      code: g.code,
+      name: g.name,
+      description: g.description || '',
+      leaderId: g.leaderId || '',
+      memberUids: (g.memberUids || []).join(', '),
+    }));
 
-    const taskDocs = tasksSnap.docs.map((d) => d.data() as TaskItem);
+    const projectRows = decodedProjects.map((p) => ({
+      id: p.id,
+      code: p.code,
+      name: p.name,
+      description: p.description || '',
+      startDate: p.startDate || '',
+      expectedEndDate: p.expectedEndDate || '',
+      status: p.status,
+      pmId: p.pmId,
+      memberIds: (p.memberIds || []).join(', '),
+      labels: (p.labels || []).join(', '),
+      createdBy: p.createdBy,
+    }));
+
+    const taskDocs = decodedTasks;
     const taskRows = taskDocs.map((t) => ({
       id: t.id,
       code: t.code,
@@ -273,8 +299,12 @@ export async function exportDatabaseToExcel(actor: UserProfile): Promise<void> {
           getDocs(collection(db, 'tasks', t.id, 'subtasks')),
           getDocs(collection(db, 'tasks', t.id, 'comments')),
         ]);
-        for (const sDoc of subSnap.docs) {
-          const s = sDoc.data() as TaskSubtask;
+        const decodedSubs = await Promise.all(
+          subSnap.docs.map((sDoc) =>
+            decodeSubtaskDoc(sDoc.data() as Record<string, unknown>, spaceKey)
+          )
+        );
+        for (const s of decodedSubs) {
           subtaskRows.push({
             taskId: t.id,
             id: s.id,
@@ -284,8 +314,12 @@ export async function exportDatabaseToExcel(actor: UserProfile): Promise<void> {
             taskParticipantIds: (s.taskParticipantIds || []).join(', '),
           });
         }
-        for (const cDoc of cmtSnap.docs) {
-          const c = cDoc.data() as TaskComment;
+        const decodedCmts = await Promise.all(
+          cmtSnap.docs.map((cDoc) =>
+            decodeTaskCommentDoc(cDoc.data() as Record<string, unknown>, spaceKey)
+          )
+        );
+        for (const c of decodedCmts) {
           commentRows.push({
             taskId: t.id,
             id: c.id,
@@ -299,32 +333,26 @@ export async function exportDatabaseToExcel(actor: UserProfile): Promise<void> {
       })
     );
 
-    const workLogRows = workLogsSnap.docs.map((d) => {
-      const w = d.data() as WorkLog;
-      return {
-        id: w.id,
-        userId: w.userId,
-        taskId: w.taskId,
-        projectId: w.projectId || '',
-        workDate: w.workDate,
-        workDateNum: w.workDateNum,
-        hours: w.hours,
-        progressPercent: w.progressPercent ?? 0,
-        note: w.note,
-        viewerIds: (w.viewerIds || []).join(', '),
-      };
-    });
+    const workLogRows = decodedWorkLogs.map((w) => ({
+      id: w.id,
+      userId: w.userId,
+      taskId: w.taskId,
+      projectId: w.projectId || '',
+      workDate: w.workDate,
+      workDateNum: w.workDateNum,
+      hours: w.hours,
+      progressPercent: w.progressPercent ?? 0,
+      note: w.note,
+      viewerIds: (w.viewerIds || []).join(', '),
+    }));
 
-    const unlockRows = unlocksSnap.docs.map((d) => {
-      const u = d.data() as WorkLogUnlock;
-      return {
-        id: u.id,
-        userId: u.userId,
-        workDate: u.workDate,
-        unlockedBy: u.unlockedBy,
-        reason: u.reason,
-      };
-    });
+    const unlockRows = decodedUnlocks.map((u) => ({
+      id: u.id,
+      userId: u.userId,
+      workDate: u.workDate,
+      unlockedBy: u.unlockedBy,
+      reason: u.reason,
+    }));
 
     const cfgData = configSnap.exists() ? (configSnap.data() as SystemConfig) : null;
     const configRows = cfgData
@@ -343,19 +371,16 @@ export async function exportDatabaseToExcel(actor: UserProfile): Promise<void> {
         ]
       : [];
 
-    const auditRows = auditLogsSnap.docs.map((d) => {
-      const a = d.data() as SystemAuditLog;
-      return {
-        id: a.id,
-        actorId: a.actorId,
-        actorName: a.actorName,
-        action: a.action,
-        targetType: a.targetType,
-        targetId: a.targetId,
-        detail: a.detail,
-        viewerIds: (a.viewerIds || []).join(', '),
-      };
-    });
+    const auditRows = decodedAudits.map((a) => ({
+      id: a.id,
+      actorId: a.actorId,
+      actorName: a.actorName,
+      action: a.action,
+      targetType: a.targetType,
+      targetId: a.targetId,
+      detail: a.detail,
+      viewerIds: (a.viewerIds || []).join(', '),
+    }));
 
     const wb = XLSX.utils.book_new();
     const appendSheet = (name: string, rows: Array<Record<string, unknown>>, headers: string[]) => {
@@ -516,6 +541,9 @@ export async function importDatabaseFromExcel(
   file: File,
   actor: UserProfile
 ): Promise<ImportSummary> {
+  if (file.size > MAX_EXCEL_FILE_BYTES) {
+    throw new Error('File Excel vượt quá giới hạn dung lượng an toàn (tối đa 15MB).');
+  }
   const buffer = await file.arrayBuffer();
   const wb = XLSX.read(buffer, { type: 'array' });
 
@@ -540,7 +568,8 @@ export async function importDatabaseFromExcel(
   const readSheet = (name: string): Array<Record<string, unknown>> => {
     const ws = wb.Sheets[name];
     if (!ws) return [];
-    return XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: '' });
+    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: '' });
+    return rows.map(sanitizeSheetRow);
   };
 
   const summary: ImportSummary = {
@@ -798,7 +827,7 @@ export async function importDatabaseFromExcel(
     await runBatchOps(privateOps);
   }
 
-  // 3. NhomViec (Groups)
+  // 3. NhomViec (Groups - encrypted)
   const groupRows = readSheet('NhomViec');
   const groupOps: Array<(b: WriteBatch) => void> = [];
   for (const row of groupRows) {
@@ -812,11 +841,13 @@ export async function importDatabaseFromExcel(
       .slice(0, 50)
       .map((u) => resolveImportedUserId(u));
 
+    const encryptedGroup = await encryptJsonPayload(spaceKey, { name, description });
     const payload = {
       id,
       code,
-      name,
-      description,
+      name: ENCRYPTED_PLACEHOLDER,
+      description: '',
+      encryptedGroup,
       leaderId,
       memberUids,
       departmentId: spaceId,
@@ -838,7 +869,7 @@ export async function importDatabaseFromExcel(
     await runBatchOps(groupOps);
   }
 
-  // 4. DuAn (Projects) + project members
+  // 4. DuAn (Projects - encrypted) + project members
   const projectRows = readSheet('DuAn');
   const projectOps: Array<(b: WriteBatch) => void> = [];
   const projectIdsSet = new Set<string>(existingProjectsMap.keys());
@@ -864,13 +895,15 @@ export async function importDatabaseFromExcel(
     const mappedCreator = rawCreator ? resolveImportedUserId(rawCreator) : actor.uid;
     const createdBy = activeUserIds.has(mappedCreator) ? mappedCreator : actor.uid;
 
+    const encryptedProject = await encryptJsonPayload(spaceKey, { name, description });
     const existing = existingProjectsMap.get(id);
     if (existing) {
       projectOps.push((b) =>
         b.update(doc(db, 'projects', id), {
           code,
-          name,
-          description,
+          name: ENCRYPTED_PLACEHOLDER,
+          description: '',
+          encryptedProject,
           startDate,
           expectedEndDate,
           status,
@@ -885,8 +918,9 @@ export async function importDatabaseFromExcel(
         b.set(doc(db, 'projects', id), {
           id,
           code,
-          name,
-          description,
+          name: ENCRYPTED_PLACEHOLDER,
+          description: '',
+          encryptedProject,
           startDate,
           expectedEndDate,
           status,
@@ -918,7 +952,7 @@ export async function importDatabaseFromExcel(
     await runBatchOps(projectOps);
   }
 
-  // 5. CongViec (Tasks)
+  // 5. CongViec (Tasks - encrypted)
   const taskRows = readSheet('CongViec');
   const taskOps: Array<(b: WriteBatch) => void> = [];
   const validTaskIds = new Set<string>(existingTasksMap.keys());
@@ -984,11 +1018,17 @@ export async function importDatabaseFromExcel(
       ])
     ).slice(0, 50);
 
+    const encryptedFields = await buildEncryptedTaskFields(spaceKey, {
+      title,
+      description,
+      submissionNote,
+      reviewNote,
+    });
+
     if (existing) {
       taskOps.push((b) =>
         b.update(doc(db, 'tasks', id), {
-          title,
-          description,
+          ...encryptedFields,
           projectId,
           groupId,
           assigneeId,
@@ -1002,9 +1042,7 @@ export async function importDatabaseFromExcel(
           labels,
           status,
           submissionStatus,
-          submissionNote,
           reviewResult,
-          reviewNote,
           isLocked,
           participantIds,
           updatedAt: serverTimestamp(),
@@ -1015,8 +1053,7 @@ export async function importDatabaseFromExcel(
         b.set(doc(db, 'tasks', id), {
           id,
           code,
-          title,
-          description,
+          ...encryptedFields,
           projectId,
           groupId,
           creatorId,
@@ -1031,9 +1068,7 @@ export async function importDatabaseFromExcel(
           labels,
           status,
           submissionStatus,
-          submissionNote,
           reviewResult,
-          reviewNote,
           isLocked,
           participantIds,
           departmentId: spaceId,
@@ -1050,7 +1085,7 @@ export async function importDatabaseFromExcel(
     await runBatchOps(taskOps);
   }
 
-  // 6. DauViecCon (Subtasks) & BinhLuan (Comments)
+  // 6. DauViecCon (Subtasks - encrypted) & BinhLuan (Comments - encrypted)
   const subtaskRows = readSheet('DauViecCon');
   const subOps: Array<(b: WriteBatch) => void> = [];
   for (const row of subtaskRows) {
@@ -1070,10 +1105,12 @@ export async function importDatabaseFromExcel(
       ])
     ).slice(0, 50);
 
+    const encryptedSubtask = await encryptJsonPayload(spaceKey, { title });
     subOps.push((b) =>
       b.set(doc(db, 'tasks', taskId, 'subtasks', id), {
         id,
-        title,
+        title: ENCRYPTED_PLACEHOLDER,
+        encryptedSubtask,
         isDone,
         createdBy,
         taskParticipantIds,
@@ -1109,12 +1146,14 @@ export async function importDatabaseFromExcel(
       ])
     ).slice(0, 50);
 
+    const encryptedComment = await encryptJsonPayload(spaceKey, { authorName, content });
     cmtOps.push((b) =>
       b.set(doc(db, 'tasks', taskId, 'comments', id), {
         id,
         authorId,
-        authorName,
-        content,
+        authorName: ENCRYPTED_PLACEHOLDER,
+        content: ENCRYPTED_PLACEHOLDER,
+        encryptedComment,
         mentions,
         taskParticipantIds,
         createdAt: serverTimestamp(),
@@ -1126,7 +1165,7 @@ export async function importDatabaseFromExcel(
     await runBatchOps(cmtOps);
   }
 
-  // 7. MoKhoaLogWork (WorkLogUnlocks) + auto-unlocks for historical WorkLogs being restored
+  // 7. MoKhoaLogWork (WorkLogUnlocks - encrypted) + auto-unlocks for historical WorkLogs being restored
   const unlockRows = readSheet('MoKhoaLogWork');
   const workLogRows = readSheet('NhatKyLamViec');
   const { dateNum: todayNum } = getVietnamNowParts();
@@ -1146,6 +1185,7 @@ export async function importDatabaseFromExcel(
     const unlockedBy = activeUserIds.has(mappedUnlockedBy) ? mappedUnlockedBy : actor.uid;
     const reason = str(row.reason, 500);
     const safeReason = reason.length >= 3 ? reason : 'Khôi phục từ bản sao lưu Excel';
+    const encryptedUnlock = await encryptJsonPayload(spaceKey, { reason: safeReason });
 
     ulOps.push((b) =>
       b.set(doc(db, 'workLogUnlocks', id), {
@@ -1153,7 +1193,8 @@ export async function importDatabaseFromExcel(
         userId,
         workDate,
         unlockedBy,
-        reason: safeReason,
+        reason: ENCRYPTED_PLACEHOLDER,
+        encryptedUnlock,
         departmentId: spaceId,
         unlockedAt: serverTimestamp(),
       })
@@ -1170,13 +1211,16 @@ export async function importDatabaseFromExcel(
     const workDateNum = dateStrToNum(workDate);
     const key = `${userId}_${workDate}`.slice(0, 128);
     if (workDateNum < todayNum && !coveredUnlockKeys.has(key)) {
+      const autoReason = 'Khôi phục nhật ký làm việc từ file Excel';
+      const encryptedUnlock = await encryptJsonPayload(spaceKey, { reason: autoReason });
       ulOps.push((b) =>
         b.set(doc(db, 'workLogUnlocks', key), {
           id: key,
           userId,
           workDate,
           unlockedBy: actor.uid,
-          reason: 'Khôi phục nhật ký làm việc từ file Excel',
+          reason: ENCRYPTED_PLACEHOLDER,
+          encryptedUnlock,
           departmentId: spaceId,
           unlockedAt: serverTimestamp(),
         })
@@ -1188,7 +1232,7 @@ export async function importDatabaseFromExcel(
     await runBatchOps(ulOps);
   }
 
-  // 8. NhatKyLamViec (WorkLogs)
+  // 8. NhatKyLamViec (WorkLogs - encrypted)
   const wlOps: Array<(b: WriteBatch) => void> = [];
   for (const row of workLogRows) {
     const id = scopeIdForSpace(str(row.id, 128), 'wl', spaceId);
@@ -1215,6 +1259,7 @@ export async function importDatabaseFromExcel(
       ])
     ).slice(0, 30);
 
+    const encryptedWorkLog = await encryptJsonPayload(spaceKey, { note });
     if (existingWlIds.has(id)) {
       wlOps.push((b) =>
         b.update(doc(db, 'workLogs', id), {
@@ -1222,7 +1267,8 @@ export async function importDatabaseFromExcel(
           projectId,
           hours,
           progressPercent,
-          note,
+          note: ENCRYPTED_PLACEHOLDER,
+          encryptedWorkLog,
           viewerIds,
           updatedAt: serverTimestamp(),
         })
@@ -1238,7 +1284,8 @@ export async function importDatabaseFromExcel(
           workDateNum,
           hours,
           progressPercent,
-          note,
+          note: ENCRYPTED_PLACEHOLDER,
+          encryptedWorkLog,
           viewerIds,
           departmentId: spaceId,
           createdAt: serverTimestamp(),
