@@ -516,15 +516,17 @@ export function TaskDetailDrawer({
                       <ShieldCheck className="w-3.5 h-3.5" />
                       Xác nhận hoàn thành
                     </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => setReviewAction('REJECT')}
-                      className="inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 whitespace-nowrap"
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                      Trả lại (Chưa hoàn thành)
-                    </button>
+                    {task.submissionStatus === 'DA_NOP' && task.status === 'CHO_XAC_NHAN' && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setReviewAction('REJECT')}
+                        className="inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 whitespace-nowrap"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        Trả lại (Chưa hoàn thành)
+                      </button>
+                    )}
                   </>
                 )}
 
