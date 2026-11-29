@@ -128,7 +128,6 @@ export interface TaskItem {
   cancelledDate?: string;
   estimatedHours?: number;
   labels?: string[];
-  attachments?: string[];
   status: TaskStatus;
   submissionStatus: SubmissionStatus;
   submissionNote?: string;

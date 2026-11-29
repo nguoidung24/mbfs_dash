@@ -285,12 +285,12 @@ service cloud.firestore {
         data.code is string && data.code.size() >= 2 && data.code.size() <= 32 &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
         (!('description' in data) || (data.description is string && data.description.size() <= 5000)) &&
-        (!('projectId' in data) || (data.projectId is string && data.projectId.size() <= 64)) &&
-        data.groupId is string && data.groupId.size() <= 64 &&
+        (!('projectId' in data) || (data.projectId is string && data.projectId.size() <= 128)) &&
+        data.groupId is string && data.groupId.size() <= 128 &&
         isValidId(data.creatorId) &&
         isValidId(data.assigneeId) &&
         isValidId(data.reviewerId) &&
-        (!('parentTaskId' in data) || (data.parentTaskId is string && data.parentTaskId.size() <= 64)) &&
+        (!('parentTaskId' in data) || (data.parentTaskId is string && data.parentTaskId.size() <= 128)) &&
         data.priority in ['THAP', 'TRUNG_BINH', 'CAO', 'KHAN_CAP'] &&
         (!('startDate' in data) || (data.startDate is string && data.startDate.size() <= 20)) &&
         (!('dueDate' in data) || (data.dueDate is string && data.dueDate.size() <= 20)) &&
@@ -701,8 +701,13 @@ service cloud.firestore {
       allow create: if isValidId(taskId) && isSignedIn() &&
         isValidTask(incoming()) &&
         isSpaceMember(incoming().departmentId) &&
-        isActiveUserInSpace(incoming().creatorId, incoming().departmentId) &&
-        (isSpaceSuperAdmin(incoming().departmentId) || incoming().creatorId == authBinding().data.userId) &&
+        (
+          (
+            isSpaceSuperAdmin(incoming().departmentId) &&
+            isActiveUserInSpace(incoming().creatorId, incoming().departmentId)
+          ) ||
+          incoming().creatorId == boundUserIdInSpace(incoming().departmentId)
+        ) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (!('projectId' in incoming()) || incoming().projectId == '' || exists(/databases/$(database)/documents/projects/$(incoming().projectId)));

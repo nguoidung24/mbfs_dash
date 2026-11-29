@@ -240,7 +240,6 @@ export async function exportDatabaseToExcel(actor: UserProfile): Promise<void> {
       cancelledDate: t.cancelledDate || '',
       estimatedHours: t.estimatedHours ?? 0,
       labels: (t.labels || []).join(', '),
-      attachments: (t.attachments || []).join(', '),
       status: t.status,
       submissionStatus: t.submissionStatus,
       submissionNote: t.submissionNote || '',
@@ -417,7 +416,6 @@ export async function exportDatabaseToExcel(actor: UserProfile): Promise<void> {
       'dueDate',
       'estimatedHours',
       'labels',
-      'attachments',
       'status',
       'submissionStatus',
       'submissionNote',
@@ -735,6 +733,7 @@ export async function importDatabaseFromExcel(
     if (bindingSnap.exists()) {
       bindingOps.push((b) =>
         b.update(doc(db, 'authBindings', authUid), {
+          userId: uid,
           isActive,
           updatedAt: serverTimestamp(),
         })
@@ -961,7 +960,6 @@ export async function importDatabaseFromExcel(
     const cancelledDate = str(row.cancelledDate, 20);
     const estimatedHours = Math.min(10000, Math.max(0, Number(row.estimatedHours) || 0));
     const labels = splitList(row.labels).slice(0, 10);
-    const attachments = splitList(row.attachments).slice(0, 10);
 
     const rawStatus = str(row.status, 32) as TaskStatus;
     const status: TaskStatus = VALID_TASK_STATUSES.includes(rawStatus) ? rawStatus : 'MOI';
@@ -1002,7 +1000,6 @@ export async function importDatabaseFromExcel(
           ...(cancelledDate ? { cancelledDate } : {}),
           estimatedHours,
           labels,
-          attachments,
           status,
           submissionStatus,
           submissionNote,
@@ -1032,7 +1029,6 @@ export async function importDatabaseFromExcel(
           ...(cancelledDate ? { cancelledDate } : {}),
           estimatedHours,
           labels,
-          attachments,
           status,
           submissionStatus,
           submissionNote,

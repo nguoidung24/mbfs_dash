@@ -101,8 +101,6 @@ export function EditTaskModal({
   const [startDate, setStartDate] = useState(task.startDate || today);
   const [dueDate, setDueDate] = useState(task.dueDate || today);
   const [estimatedHours, setEstimatedHours] = useState(String(task.estimatedHours ?? 0));
-  const [attachmentInput, setAttachmentInput] = useState('');
-  const [attachments, setAttachments] = useState<string[]>(task.attachments || []);
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
   const [saving, setSaving] = useState(false);
@@ -243,13 +241,6 @@ export function EditTaskModal({
     );
   }
 
-  function addAttachment() {
-    const val = attachmentInput.trim();
-    if (!val || attachments.length >= 10) return;
-    setAttachments((prev) => [...prev, val]);
-    setAttachmentInput('');
-  }
-
   async function handleConfirmCancel() {
     if (!canCancelCurrentTask) return;
     setError('');
@@ -270,7 +261,6 @@ export function EditTaskModal({
           dueDate,
           estimatedHours: Number(estimatedHours) || 0,
           labels: task.labels || [],
-          attachments,
           cancelTask: true,
           cancelReason: cancelReason.trim(),
         },
@@ -335,7 +325,6 @@ export function EditTaskModal({
           dueDate,
           estimatedHours: Number(estimatedHours) || 0,
           labels: task.labels || [],
-          attachments,
         },
         actor: currentUser,
         projects,
@@ -644,51 +633,6 @@ export function EditTaskModal({
               placeholder="Nội dung hướng dẫn, tiêu chuẩn đầu ra, tài liệu liên quan..."
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-100 focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700"
             />
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              Tài liệu / Đường dẫn đính kèm (tối đa 10)
-            </label>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                disabled={isLockedOrCancelled}
-                value={attachmentInput}
-                onChange={(e) => setAttachmentInput(e.target.value)}
-                placeholder="Tên văn bản hoặc liên kết tài liệu nội bộ..."
-                className="flex-1 px-3 py-1.5 text-sm border border-slate-300 rounded-lg disabled:bg-slate-100 focus:outline-none focus:border-blue-700"
-              />
-              <button
-                type="button"
-                disabled={isLockedOrCancelled}
-                onClick={addAttachment}
-                className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg whitespace-nowrap disabled:opacity-50"
-              >
-                Thêm tệp
-              </button>
-            </div>
-            {attachments.length > 0 && (
-              <div className="mt-2 space-y-1">
-                {attachments.map((att, idx) => (
-                  <div
-                    key={`${att}-${idx}`}
-                    className="flex items-center justify-between text-xs text-slate-600 bg-slate-50 px-2.5 py-1 rounded border border-slate-200"
-                  >
-                    <span className="truncate">{att}</span>
-                    {!isLockedOrCancelled && (
-                      <button
-                        type="button"
-                        onClick={() => setAttachments((p) => p.filter((_, i) => i !== idx))}
-                        className="text-red-600 hover:underline ml-2 shrink-0"
-                      >
-                        Xóa
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
           </div>
 
           {canCancelCurrentTask && showCancelConfirm && (

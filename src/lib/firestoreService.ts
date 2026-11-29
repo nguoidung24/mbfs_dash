@@ -236,7 +236,8 @@ export async function decryptPrivateEmail(
 
 export async function decodeUserProfileDoc(
   raw: Record<string, unknown>,
-  spaceKey: CryptoKey | null
+  spaceKey: CryptoKey | null,
+  fallbackDocId?: string
 ): Promise<UserProfile> {
   let payload: EncryptedAccountPayload | null = null;
   if (typeof raw.encryptedAccount === 'string' && spaceKey) {
@@ -245,7 +246,7 @@ export async function decodeUserProfileDoc(
       raw.encryptedAccount
     );
   }
-  const uid = String(raw.uid || '');
+  const uid = String(raw.uid || fallbackDocId || '');
   return {
     uid,
     authUid: typeof raw.authUid === 'string' ? raw.authUid : undefined,
@@ -365,7 +366,7 @@ export async function restoreCurrentSession(): Promise<{
       return null;
     }
 
-    const user = await decodeUserProfileDoc(rawUser, spaceKey);
+    const user = await decodeUserProfileDoc(rawUser, spaceKey, binding.userId);
     saveSession({
       userId: user.uid,
       username: user.username || '',
@@ -640,7 +641,7 @@ export async function loginWithUsernamePassword(
   }
 
   const spaceKey = await getSpaceAesKey(spaceId);
-  const user = await decodeUserProfileDoc(rawUser, spaceKey);
+  const user = await decodeUserProfileDoc(rawUser, spaceKey, binding.userId);
   saveSession({ userId: user.uid, username: user.username || username, spaceId });
 
   return {
@@ -759,9 +760,9 @@ export async function logTaskAudit(params: {
     await setDoc(doc(db, 'tasks', params.taskId, 'auditLogs', id), {
       id,
       actorId: params.actor.uid,
-      actorName: params.actor.fullName,
-      action: params.action,
-      detail: params.detail.slice(0, 1000),
+      actorName: (params.actor.fullName || 'Nhân sự').trim().slice(0, 120) || 'Nhân sự',
+      action: params.action.trim().slice(0, 80) || 'Thao tác',
+      detail: params.detail.trim().slice(0, 1000) || '-',
       taskParticipantIds: params.participantIds.slice(0, 50),
       createdAt: serverTimestamp(),
     });
@@ -819,7 +820,6 @@ export interface CreateNewTasksInput {
   dueDate: string;
   estimatedHours: number;
   labels: string[];
-  attachments: string[];
 }
 
 export async function createNewTasks(params: {
@@ -832,17 +832,31 @@ export async function createNewTasks(params: {
 }): Promise<{ message: string }> {
   const { input, actor, projects, groups = [], allUsers, existingTaskCount } = params;
   const { dateStr: today } = getVietnamNowParts();
-  const selectedProject = input.projectId
-    ? projects.find((p) => p.id === input.projectId) || null
+  const cleanTitle = input.title.trim().slice(0, 200);
+  if (!cleanTitle) {
+    throw new Error('Vui lòng nhập tiêu đề công việc.');
+  }
+
+  const cleanProjectId = (input.projectId || '').trim().slice(0, 128);
+  const selectedProject = cleanProjectId
+    ? projects.find((p) => p.id === cleanProjectId) || null
     : null;
+  if (cleanProjectId && !selectedProject) {
+    throw new Error('Dự án được chọn không còn tồn tại hoặc bạn không có quyền truy cập.');
+  }
+  const cleanGroupId = (input.groupId || '').trim().slice(0, 128);
+  const cleanEstimatedHours = Math.min(10000, Math.max(0, Number(input.estimatedHours) || 0));
+
+  const isActiveUid = (uid: string | undefined): uid is string =>
+    Boolean(uid && allUsers.some((u) => u.uid === uid && u.isActive));
 
   const uniqueInputAssignees = Array.from(new Set(input.assigneeIds.filter(Boolean)));
   const targetAssignees = uniqueInputAssignees.length > 0 ? uniqueInputAssignees : [actor.uid];
 
-  if (input.groupId) {
+  if (cleanGroupId) {
     const invalidAssignee = targetAssignees.find((uid) => {
       const u = allUsers.find((usr) => usr.uid === uid);
-      return !isUserInGroup(u, input.groupId, groups);
+      return !isUserInGroup(u, cleanGroupId, groups);
     });
     if (invalidAssignee) {
       throw new Error(
@@ -851,22 +865,26 @@ export async function createNewTasks(params: {
     }
   }
 
-  const prefix = selectedProject
-    ? selectedProject.code.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()
+  const rawPrefix = selectedProject
+    ? selectedProject.code.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 24)
     : 'TX';
-  let seq = existingTaskCount + 1;
+  const prefix = rawPrefix || 'TX';
+  let seq = Math.max(0, existingTaskCount) + 1;
 
   if (targetAssignees.length > 1) {
     const parentId = makeId('tsk');
-    const parentCode = `${prefix}-${String(seq).padStart(2, '0')}`;
+    const parentCode = `${prefix}-${String(seq).padStart(2, '0')}`.slice(0, 32);
     seq += 1;
 
-    const parentReviewer = input.reviewerId || actor.uid;
+    const parentReviewerCandidate = (input.reviewerId || '').trim();
+    const parentReviewer = isActiveUid(parentReviewerCandidate)
+      ? parentReviewerCandidate
+      : actor.uid;
     const parentParticipants = buildParticipantIds({
       creatorId: actor.uid,
       assigneeId: targetAssignees[0],
       reviewerId: parentReviewer,
-      groupId: input.groupId,
+      groupId: cleanGroupId,
       project: selectedProject,
       allUsers,
     });
@@ -879,27 +897,26 @@ export async function createNewTasks(params: {
       batch.set(doc(db, 'tasks', parentId), {
         id: parentId,
         code: parentCode,
-        title: input.title.trim().slice(0, 200),
+        title: cleanTitle,
         description: input.description.trim().slice(0, 5000),
-        projectId: input.projectId,
-        groupId: input.groupId,
+        projectId: cleanProjectId,
+        groupId: cleanGroupId,
         creatorId: actor.uid,
         assigneeId: actor.uid,
         reviewerId: parentReviewer,
         parentTaskId: '',
         priority: input.priority,
-        startDate: input.startDate,
-        dueDate: input.dueDate,
-        estimatedHours: Number(input.estimatedHours) || 0,
+        startDate: input.startDate.slice(0, 20),
+        dueDate: input.dueDate.slice(0, 20),
+        estimatedHours: cleanEstimatedHours,
         labels: input.labels.slice(0, 10),
-        attachments: input.attachments.slice(0, 10),
         status: 'DANG_THUC_HIEN' as TaskStatus,
         submissionStatus: 'CHUA_NOP' as SubmissionStatus,
         submissionNote: '',
         reviewResult: 'CHO_XAC_NHAN' as ReviewResult,
         reviewNote: '',
         isLocked: false,
-        assignmentPeriods: [{ userId: actor.uid, fromDate: input.startDate || today }],
+        assignmentPeriods: [{ userId: actor.uid, fromDate: (input.startDate || today).slice(0, 20) }],
         participantIds: mergedParticipants,
         departmentId: getActiveSpaceId(),
         createdAt: serverTimestamp(),
@@ -909,13 +926,14 @@ export async function createNewTasks(params: {
       for (const assigneeId of targetAssignees) {
         const assigneeUser = allUsers.find((u) => u.uid === assigneeId);
         const childId = makeId('tsk');
-        const childCode = `${prefix}-${String(seq).padStart(2, '0')}`;
+        const childCode = `${prefix}-${String(seq).padStart(2, '0')}`.slice(0, 32);
         seq += 1;
+        const childGroupId = (cleanGroupId || assigneeUser?.groupId || '').trim().slice(0, 128);
         const childParticipants = buildParticipantIds({
           creatorId: actor.uid,
           assigneeId,
           reviewerId: parentReviewer,
-          groupId: input.groupId || assigneeUser?.groupId || '',
+          groupId: childGroupId,
           project: selectedProject,
           allUsers,
         });
@@ -923,27 +941,26 @@ export async function createNewTasks(params: {
         batch.set(doc(db, 'tasks', childId), {
           id: childId,
           code: childCode,
-          title: `${input.title.trim()} (${assigneeUser?.fullName || 'Nhân sự'})`.slice(0, 200),
+          title: `${cleanTitle} (${assigneeUser?.fullName || 'Nhân sự'})`.slice(0, 200),
           description: input.description.trim().slice(0, 5000),
-          projectId: input.projectId,
-          groupId: input.groupId || assigneeUser?.groupId || '',
+          projectId: cleanProjectId,
+          groupId: childGroupId,
           creatorId: actor.uid,
           assigneeId,
           reviewerId: parentReviewer,
           parentTaskId: parentId,
           priority: input.priority,
-          startDate: input.startDate,
-          dueDate: input.dueDate,
-          estimatedHours: Number(input.estimatedHours) || 0,
+          startDate: input.startDate.slice(0, 20),
+          dueDate: input.dueDate.slice(0, 20),
+          estimatedHours: cleanEstimatedHours,
           labels: input.labels.slice(0, 10),
-          attachments: input.attachments.slice(0, 10),
           status: 'MOI' as TaskStatus,
           submissionStatus: 'CHUA_NOP' as SubmissionStatus,
           submissionNote: '',
           reviewResult: 'CHO_XAC_NHAN' as ReviewResult,
           reviewNote: '',
           isLocked: false,
-          assignmentPeriods: [{ userId: assigneeId, fromDate: input.startDate || today }],
+          assignmentPeriods: [{ userId: assigneeId, fromDate: (input.startDate || today).slice(0, 20) }],
           participantIds: childParticipants,
           departmentId: getActiveSpaceId(),
           createdAt: serverTimestamp(),
@@ -970,16 +987,18 @@ export async function createNewTasks(params: {
 
   const assigneeId = targetAssignees[0];
   const isSelfCreate = assigneeId === actor.uid;
-  const reviewerId =
-    input.reviewerId || (isSelfCreate ? actor.managerId || actor.uid : actor.uid);
+  const reviewerCandidate = (
+    input.reviewerId || (isSelfCreate ? actor.managerId || actor.uid : actor.uid)
+  ).trim();
+  const reviewerId = isActiveUid(reviewerCandidate) ? reviewerCandidate : actor.uid;
 
   const taskId = makeId('tsk');
-  const code = `${prefix}-${String(seq).padStart(2, '0')}`;
+  const code = `${prefix}-${String(seq).padStart(2, '0')}`.slice(0, 32);
   const participantIds = buildParticipantIds({
     creatorId: actor.uid,
     assigneeId,
     reviewerId,
-    groupId: input.groupId,
+    groupId: cleanGroupId,
     project: selectedProject,
     allUsers,
   });
@@ -988,27 +1007,26 @@ export async function createNewTasks(params: {
     await setDoc(doc(db, 'tasks', taskId), {
       id: taskId,
       code,
-      title: input.title.trim().slice(0, 200),
+      title: cleanTitle,
       description: input.description.trim().slice(0, 5000),
-      projectId: input.projectId,
-      groupId: input.groupId,
+      projectId: cleanProjectId,
+      groupId: cleanGroupId,
       creatorId: actor.uid,
       assigneeId,
       reviewerId,
       parentTaskId: '',
       priority: input.priority,
-      startDate: input.startDate,
-      dueDate: input.dueDate,
-      estimatedHours: Number(input.estimatedHours) || 0,
+      startDate: input.startDate.slice(0, 20),
+      dueDate: input.dueDate.slice(0, 20),
+      estimatedHours: cleanEstimatedHours,
       labels: input.labels.slice(0, 10),
-      attachments: input.attachments.slice(0, 10),
       status: 'MOI' as TaskStatus,
       submissionStatus: 'CHUA_NOP' as SubmissionStatus,
       submissionNote: '',
       reviewResult: 'CHO_XAC_NHAN' as ReviewResult,
       reviewNote: '',
       isLocked: false,
-      assignmentPeriods: [{ userId: assigneeId, fromDate: input.startDate || today }],
+      assignmentPeriods: [{ userId: assigneeId, fromDate: (input.startDate || today).slice(0, 20) }],
       participantIds,
       departmentId: getActiveSpaceId(),
       createdAt: serverTimestamp(),
@@ -1018,7 +1036,7 @@ export async function createNewTasks(params: {
       taskId,
       actor,
       action: isSelfCreate ? 'Tự tạo công việc' : 'Giao công việc',
-      detail: `Khởi tạo công việc ${code}: "${input.title.trim()}"`,
+      detail: `Khởi tạo công việc ${code}: "${cleanTitle}"`,
       participantIds,
     });
   } catch (error) {
@@ -1041,7 +1059,6 @@ export interface UpdateExistingTaskInput {
   dueDate: string;
   estimatedHours: number;
   labels: string[];
-  attachments: string[];
   cancelTask?: boolean;
   cancelReason?: string;
 }
@@ -1190,9 +1207,10 @@ export async function updateExistingTask(params: {
     }
   }
 
-  const prefix = selectedProject
-    ? selectedProject.code.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()
+  const rawPrefix = selectedProject
+    ? selectedProject.code.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 24)
     : 'TX';
+  const prefix = rawPrefix || 'TX';
   let seq = Math.max(existingTaskCount, 0) + 1;
   const newDueDate =
     input.dueDate && input.dueDate >= today ? input.dueDate : input.dueDate || today;
@@ -1277,7 +1295,6 @@ export async function updateExistingTask(params: {
           dueDate: input.dueDate,
           estimatedHours: Number(input.estimatedHours) || 0,
           labels: input.labels.slice(0, 10),
-          attachments: input.attachments.slice(0, 10),
           participantIds: childPart,
           updatedAt: serverTimestamp(),
         });
@@ -1311,7 +1328,7 @@ export async function updateExistingTask(params: {
       for (const addedUid of extraAddedAssignees) {
         const u = allUsers.find((usr) => usr.uid === addedUid);
         const childId = makeId('tsk');
-        const childCode = `${prefix}-${String(seq).padStart(2, '0')}`;
+        const childCode = `${prefix}-${String(seq).padStart(2, '0')}`.slice(0, 32);
         seq += 1;
         const childPart = buildParticipantIds({
           creatorId: actor.uid,
@@ -1338,7 +1355,6 @@ export async function updateExistingTask(params: {
           dueDate: newDueDate,
           estimatedHours: Number(input.estimatedHours) || 0,
           labels: input.labels.slice(0, 10),
-          attachments: input.attachments.slice(0, 10),
           status: 'MOI' as TaskStatus,
           submissionStatus: 'CHUA_NOP' as SubmissionStatus,
           submissionNote: '',
@@ -1387,7 +1403,6 @@ export async function updateExistingTask(params: {
         dueDate: input.dueDate,
         estimatedHours: Number(input.estimatedHours) || 0,
         labels: input.labels.slice(0, 10),
-        attachments: input.attachments.slice(0, 10),
         assignmentPeriods: nextParentPeriods,
         participantIds: parentParticipants,
         updatedAt: serverTimestamp(),
@@ -1489,7 +1504,6 @@ export async function updateExistingTask(params: {
         dueDate: input.dueDate,
         estimatedHours: Number(input.estimatedHours) || 0,
         labels: input.labels.slice(0, 10),
-        attachments: input.attachments.slice(0, 10),
         status:
           isReassigned && existingTask.status === 'CHO_XAC_NHAN'
             ? ('DANG_THUC_HIEN' as TaskStatus)
@@ -1564,7 +1578,6 @@ export async function updateExistingTask(params: {
       dueDate: input.dueDate,
       estimatedHours: Number(input.estimatedHours) || 0,
       labels: input.labels.slice(0, 10),
-      attachments: input.attachments.slice(0, 10),
       status:
         !keepsOld && existingTask.status === 'CHO_XAC_NHAN'
           ? ('DANG_THUC_HIEN' as TaskStatus)
@@ -1581,7 +1594,7 @@ export async function updateExistingTask(params: {
     for (const addedUid of addedAssignees) {
       const addedUser = allUsers.find((u) => u.uid === addedUid);
       const childId = makeId('tsk');
-      const childCode = `${prefix}-${String(seq).padStart(2, '0')}`;
+      const childCode = `${prefix}-${String(seq).padStart(2, '0')}`.slice(0, 32);
       seq += 1;
       const childPart = buildParticipantIds({
         creatorId: actor.uid,
@@ -1607,7 +1620,6 @@ export async function updateExistingTask(params: {
         dueDate: newDueDate,
         estimatedHours: Number(input.estimatedHours) || 0,
         labels: input.labels.slice(0, 10),
-        attachments: input.attachments.slice(0, 10),
         status: 'MOI' as TaskStatus,
         submissionStatus: 'CHUA_NOP' as SubmissionStatus,
         submissionNote: '',
@@ -1654,9 +1666,8 @@ export async function updateTaskProgressOrSubmit(params: {
   nextStatus: 'MOI' | 'DANG_THUC_HIEN' | 'CHO_XAC_NHAN' | 'TAM_HOAN' | 'HUY_CHO_XAC_NHAN';
   submissionNote?: string;
   cancelNote?: string;
-  attachments?: string[];
 }): Promise<void> {
-  const { task, actor, nextStatus, submissionNote, cancelNote, attachments } = params;
+  const { task, actor, nextStatus, submissionNote, cancelNote } = params;
   const isSubmitting = nextStatus === 'CHO_XAC_NHAN';
   const isRequestingCancel = nextStatus === 'HUY_CHO_XAC_NHAN';
 
@@ -1669,7 +1680,6 @@ export async function updateTaskProgressOrSubmit(params: {
       await updateDoc(doc(db, 'tasks', task.id), {
         status: 'HUY_CHO_XAC_NHAN',
         reviewNote: reason.slice(0, 1000),
-        attachments: attachments ? attachments.slice(0, 10) : task.attachments || [],
         updatedAt: serverTimestamp(),
       });
       await logTaskAudit({
@@ -1688,7 +1698,6 @@ export async function updateTaskProgressOrSubmit(params: {
       submissionNote: isSubmitting
         ? (submissionNote || 'Đã hoàn thành và nộp kết quả').slice(0, 1000)
         : task.submissionNote || '',
-      attachments: attachments ? attachments.slice(0, 10) : task.attachments || [],
       updatedAt: serverTimestamp(),
     });
     await logTaskAudit({
@@ -1887,7 +1896,7 @@ export async function addTaskComment(
     await setDoc(doc(db, 'tasks', task.id, 'comments', id), {
       id,
       authorId: actor.uid,
-      authorName: actor.fullName,
+      authorName: (actor.fullName || 'Nhân sự').trim().slice(0, 120) || 'Nhân sự',
       content: content.trim().slice(0, 2000),
       mentions: mentions.slice(0, 20),
       taskParticipantIds: task.participantIds.slice(0, 50),
@@ -2223,14 +2232,18 @@ export async function saveWorkLog(params: {
     ])
   ).slice(0, 30);
 
+  const cleanNote = note.trim().slice(0, 1000) || 'Nhật ký làm việc';
+  const cleanHours = Math.min(24, Math.max(0.25, Number(hours) || 0.25));
+  const cleanProgress = Math.min(100, Math.max(0, Number(progressPercent) || 0));
+
   try {
     if (existingId) {
       await updateDoc(doc(db, 'workLogs', existingId), {
         taskId: task.id,
         projectId: task.projectId || '',
-        hours: Number(hours),
-        progressPercent: Number(progressPercent),
-        note: note.trim().slice(0, 1000),
+        hours: cleanHours,
+        progressPercent: cleanProgress,
+        note: cleanNote,
         viewerIds,
         updatedAt: serverTimestamp(),
       });
@@ -2242,9 +2255,9 @@ export async function saveWorkLog(params: {
         projectId: task.projectId || '',
         workDate,
         workDateNum: dateStrToNum(workDate),
-        hours: Number(hours),
-        progressPercent: Number(progressPercent),
-        note: note.trim().slice(0, 1000),
+        hours: cleanHours,
+        progressPercent: cleanProgress,
+        note: cleanNote,
         viewerIds,
         departmentId: getActiveSpaceId(),
         createdAt: serverTimestamp(),
