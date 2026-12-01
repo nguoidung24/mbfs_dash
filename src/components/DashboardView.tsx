@@ -1025,11 +1025,11 @@ export function DashboardView({
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 text-xs">
                   <span className="font-semibold text-slate-800">
                     {tier === 'STAFF'
-                      ? 'Hạn hoàn thành & Giờ ước lượng của tôi theo ngày'
-                      : 'Hạn hoàn thành & Giờ ước lượng theo ngày'}
+                      ? 'Hạn hoàn thành & Giờ công việc của tôi theo ngày'
+                      : 'Hạn hoàn thành & Giờ công việc theo ngày'}
                   </span>
                   <span className="text-[11px] sm:text-xs text-slate-500 tabular-nums">
-                    Việc đến hạn · Giờ ước lượng
+                    Việc đến hạn · Giờ công việc
                   </span>
                 </div>
 
@@ -1049,7 +1049,7 @@ export function DashboardView({
                         <div
                           key={b.dateStr}
                           className="flex flex-col items-center justify-end h-full gap-1 min-w-0"
-                          title={`${formatDisplayDate(b.dateStr)}: ${b.dueCount} việc đến hạn (${b.doneCount} đã hoàn thành), ${b.hours} giờ ước lượng`}
+                          title={`${formatDisplayDate(b.dateStr)}: ${b.dueCount} việc đến hạn (${b.doneCount} đã hoàn thành), ${b.hours} giờ`}
                         >
                           <div className="flex items-end justify-center gap-0.5 w-full flex-1">
                             <div
@@ -1078,7 +1078,7 @@ export function DashboardView({
                     </span>
                     <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
                       <span className="w-2.5 h-2.5 rounded-sm bg-emerald-600 shrink-0" />
-                      Giờ ước lượng
+                      Giờ công việc
                     </span>
                   </div>
                   <span className="tabular-nums font-medium text-slate-700 shrink-0">

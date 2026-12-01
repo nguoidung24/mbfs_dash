@@ -621,7 +621,7 @@ export function EditTaskModal({
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Ước lượng (giờ)
+                Giờ công việc
               </label>
               <input
                 type="number"

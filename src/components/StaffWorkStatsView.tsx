@@ -692,7 +692,7 @@ export function StaffWorkStatsView({
 
         <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-1">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Tổng giờ công việc (Ước lượng)</span>
+            <span>Tổng giờ công việc</span>
             <Clock className="w-4 h-4 text-emerald-700 shrink-0" />
           </div>
           <div className="text-xl sm:text-2xl font-semibold text-slate-900 tabular-nums">
@@ -863,7 +863,7 @@ export function StaffWorkStatsView({
                     <th className="py-2.5 px-4 text-right">Quá hạn</th>
                     <th className="py-2.5 px-4 text-right">Ngày có việc</th>
                     <th className="py-2.5 px-4 text-right">Giờ hoàn thành</th>
-                    <th className="py-2.5 px-4 text-right">Tổng giờ (Ước lượng)</th>
+                    <th className="py-2.5 px-4 text-right">Tổng giờ</th>
                     <th className="py-2.5 px-4 text-right">Chi tiết</th>
                   </tr>
                 </thead>
@@ -1282,7 +1282,7 @@ export function StaffWorkStatsView({
               </div>
 
               <div className="text-right shrink-0">
-                <div className="text-[11px] text-slate-500">Tổng giờ (Ước lượng)</div>
+                <div className="text-[11px] text-slate-500">Tổng giờ</div>
                 <div className="text-lg font-semibold text-slate-900 tabular-nums">
                   {selectedDayTotalHours.toFixed(1)}
                   <span className="text-xs font-normal text-slate-400">

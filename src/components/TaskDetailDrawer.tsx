@@ -784,7 +784,7 @@ export function TaskDetailDrawer({
                   </div>
                 </div>
                 <div>
-                  <div className="text-slate-500">Ước lượng</div>
+                  <div className="text-slate-500">Giờ công việc</div>
                   <div className="font-medium text-slate-900 mt-0.5 tabular-nums">
                     {task.estimatedHours ?? 0} giờ
                   </div>
