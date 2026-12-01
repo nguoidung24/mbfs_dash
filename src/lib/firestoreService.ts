@@ -1201,7 +1201,22 @@ export async function loginWithUsernamePassword(
   }
 
   const spaceId = getActiveSpaceId();
-  const internalEmail = getInternalAuthEmail(username);
+  const defaultInternalEmail = getInternalAuthEmail(username);
+  let internalEmail = defaultInternalEmail;
+  try {
+    const aliasSnap = await getDocFromServer(doc(db, 'authAliases', username));
+    if (aliasSnap.exists()) {
+      const aliasData = aliasSnap.data() as { authEmail?: unknown };
+      if (
+        typeof aliasData.authEmail === 'string' &&
+        isInternalAuthEmail(aliasData.authEmail)
+      ) {
+        internalEmail = aliasData.authEmail.trim().toLowerCase();
+      }
+    }
+  } catch {
+    // Fallback cleanly to default internal email if alias doc does not exist
+  }
 
   let signedInViaBootstrap = false;
   try {
@@ -1226,7 +1241,8 @@ export async function loginWithUsernamePassword(
       (code === 'auth/user-not-found' ||
         code === 'auth/invalid-credential' ||
         code === 'auth/wrong-password') &&
-      username === DEFAULT_ADMIN_USERNAME
+      username === DEFAULT_ADMIN_USERNAME &&
+      internalEmail === defaultInternalEmail
     ) {
       const matchesBootstrap = await verifyPassword(
         password,
@@ -3583,6 +3599,8 @@ export async function saveUserByAdmin(params: {
   input: {
     username: string;
     initialPassword?: string;
+    resetPassword?: string;
+    requirePasswordChangeOnReset?: boolean;
     email: string;
     fullName: string;
     employeeCode: string;
@@ -3617,9 +3635,14 @@ export async function saveUserByAdmin(params: {
   }
 
   const needsAuthProvision = !existing || !existing.authUid;
+  const resetPwd = input.resetPassword || '';
+  const hasPasswordReset = Boolean(!needsAuthProvision && existing && existing.authUid && resetPwd.length > 0);
   let provisionedAuthUser: Awaited<ReturnType<typeof createUserWithEmailAndPassword>>['user'] | null =
     null;
   let createdFreshAuthUser = false;
+  let resetAliasEmail: string | null = null;
+  let oldAuthUidToDeactivate = '';
+  let didSelfPasswordUpdate = false;
 
   if (needsAuthProvision) {
     if (!username) {
@@ -3677,6 +3700,68 @@ export async function saveUserByAdmin(params: {
         );
       }
     }
+  } else if (hasPasswordReset && existing) {
+    if (!username) {
+      throw new Error('Tài khoản chưa có tên đăng nhập nên không thể đặt lại mật khẩu.');
+    }
+    const strengthErr = validatePasswordStrength(resetPwd);
+    if (strengthErr) {
+      throw new Error(`Mật khẩu đặt lại không đạt yêu cầu: ${strengthErr}`);
+    }
+
+    const isSelfInternalAuthReset = Boolean(
+      existing.uid === actor.uid &&
+        auth.currentUser &&
+        isInternalAuthEmail(auth.currentUser.email) &&
+        auth.currentUser.uid === existing.authUid
+    );
+
+    if (isSelfInternalAuthReset && auth.currentUser) {
+      try {
+        await updatePassword(auth.currentUser, resetPwd);
+        didSelfPasswordUpdate = true;
+      } catch (err) {
+        const code = getAuthErrorCode(err);
+        if (code === 'auth/requires-recent-login') {
+          throw new Error(
+            'Phiên đăng nhập hiện tại đã quá lâu để tự đổi mật khẩu trực tiếp. Vui lòng dùng mục "Đổi mật khẩu" trên menu tài khoản hoặc đăng nhập lại.'
+          );
+        }
+        throw new Error(
+          err instanceof Error ? err.message : 'Không thể đặt lại mật khẩu cho tài khoản hiện tại.'
+        );
+      }
+    } else {
+      const suffix = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      const aliasEmail = `${username}+r${suffix}@dama2.app`;
+      try {
+        const cred = await createUserWithEmailAndPassword(
+          provisionerAuth,
+          aliasEmail,
+          resetPwd
+        );
+        provisionedAuthUser = cred.user;
+        createdFreshAuthUser = true;
+        resetAliasEmail = aliasEmail;
+        if (
+          existing.authUid &&
+          existing.authUid !== cred.user.uid &&
+          existing.authUid !== auth.currentUser?.uid
+        ) {
+          oldAuthUidToDeactivate = existing.authUid;
+        }
+      } catch (err) {
+        const code = getAuthErrorCode(err);
+        if (code === 'auth/operation-not-allowed') {
+          throw new Error(
+            'Phương thức Email/Password chưa được bật trong Firebase Authentication.'
+          );
+        }
+        throw new Error(
+          err instanceof Error ? err.message : 'Không thể tạo thông tin đăng nhập mới khi đặt lại mật khẩu.'
+        );
+      }
+    }
   }
 
   const sanitizedRoles = sanitizeRolesList(input.roles);
@@ -3698,13 +3783,19 @@ export async function saveUserByAdmin(params: {
     if (existing) {
       const existingSnap = await getDocFromServer(doc(db, 'users', uid));
       const existingRaw = existingSnap.exists() ? existingSnap.data() : null;
+      const nextMustChangePassword = hasPasswordReset
+        ? typeof input.requirePasswordChangeOnReset === 'boolean'
+          ? input.requirePasswordChangeOnReset
+          : !didSelfPasswordUpdate
+        : provisionedAuthUser
+        ? true
+        : Boolean(existingRaw?.mustChangePassword);
+
       await setDoc(doc(db, 'users', uid), {
         uid,
         authUid: resolvedAuthUid,
         encryptedAccount,
-        mustChangePassword: provisionedAuthUser
-          ? true
-          : Boolean(existingRaw?.mustChangePassword),
+        mustChangePassword: nextMustChangePassword,
         roles: sanitizedRoles,
         groupId: sanitizedGroupId,
         managerId: sanitizedManagerId,
@@ -3727,6 +3818,35 @@ export async function saveUserByAdmin(params: {
             departmentId: spaceId,
             isActive: resolvedActive,
           });
+        }
+      }
+
+      if (resetAliasEmail && username) {
+        currentStep = 'auth_alias';
+        await setDoc(doc(db, 'authAliases', username), {
+          username,
+          authEmail: resetAliasEmail,
+          departmentId: spaceId,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (oldAuthUidToDeactivate) {
+        currentStep = 'deactivate_old_auth_binding';
+        try {
+          const oldBindingSnap = await getDocFromServer(
+            doc(db, 'authBindings', oldAuthUidToDeactivate)
+          );
+          if (oldBindingSnap.exists() && oldBindingSnap.data()?.userId === uid) {
+            await upsertAuthBinding({
+              authUid: oldAuthUidToDeactivate,
+              userId: uid,
+              departmentId: spaceId,
+              isActive: false,
+            });
+          }
+        } catch {
+          // non-fatal if old binding does not exist
         }
       }
     } else {
@@ -3766,10 +3886,14 @@ export async function saveUserByAdmin(params: {
     currentStep = 'audit_log';
     await logSystemAudit({
       actor,
-      action: existing ? 'Cập nhật nhân sự' : 'Tạo nhân sự mới',
+      action: existing
+        ? hasPasswordReset
+          ? 'Cập nhật nhân sự & đặt lại mật khẩu'
+          : 'Cập nhật nhân sự'
+        : 'Tạo nhân sự mới',
       targetType: 'user',
       targetId: uid,
-      detail: `${existing ? 'Cập nhật' : 'Tạo mới'} ${input.fullName} (${input.employeeCode}, @${username || 'chưa gắn TK'}) - Vai trò: ${sanitizedRoles.join(', ')}`,
+      detail: `${existing ? 'Cập nhật' : 'Tạo mới'} ${input.fullName} (${input.employeeCode}, @${username || 'chưa gắn TK'}) - Vai trò: ${sanitizedRoles.join(', ')}${hasPasswordReset ? ' · Đã đặt lại mật khẩu' : ''}`,
       allUsers,
     });
   } catch (error) {
@@ -4166,6 +4290,19 @@ export async function deleteUserAccountByAdmin(params: {
       }
     }
 
+    const normalizedTargetUsername = normalizeUsername(targetUser.username || '');
+    if (normalizedTargetUsername && isValidUsernameFormat(normalizedTargetUsername)) {
+      try {
+        const aliasRef = doc(db, 'authAliases', normalizedTargetUsername);
+        const aliasSnap = await getDocFromServer(aliasRef);
+        if (aliasSnap.exists()) {
+          await deleteDoc(aliasRef);
+        }
+      } catch {
+        // ignore missing authAliases doc
+      }
+    }
+
     const privRef = doc(db, 'users', targetUser.uid, 'private', 'info');
     const privSnap = await getDocFromServer(privRef);
     if (privSnap.exists()) {
@@ -4554,6 +4691,7 @@ export async function wipeAllDepartmentData(actor: UserProfile): Promise<{
       protectedAuthUids.add(actor.authUid);
     }
 
+    const spaceKeyForWipe = await getSpaceAesKey(spaceId);
     const bindingAndPrivateOps: Array<(b: WriteBatch) => void> = [];
     const userDeleteOps: Array<(b: WriteBatch) => void> = [];
     for (const uDoc of usersSnap.docs) {
@@ -4561,6 +4699,20 @@ export async function wipeAllDepartmentData(actor: UserProfile): Promise<{
         continue;
       }
       const uData = uDoc.data() as Record<string, unknown>;
+      try {
+        const decodedU = await decodeUserProfileDoc(uData, spaceKeyForWipe, uDoc.id);
+        const uname = normalizeUsername(decodedU.username || '');
+        if (uname && isValidUsernameFormat(uname)) {
+          const aliasRef = doc(db, 'authAliases', uname);
+          const aliasSnap = await getDocFromServer(aliasRef);
+          if (aliasSnap.exists()) {
+            bindingAndPrivateOps.push((b) => b.delete(aliasRef));
+            deletedDocs += 1;
+          }
+        }
+      } catch {
+        // ignore alias cleanup error
+      }
       if (
         typeof uData.authUid === 'string' &&
         uData.authUid &&
@@ -4600,7 +4752,7 @@ export async function wipeAllDepartmentData(actor: UserProfile): Promise<{
 
     // 6. Normalize the sole kept Admin account as pure ADMIN (encrypted) & ensure binding
     currentStep = 'normalize_admin';
-    const spaceKey = await getOrInitSpaceAesKey(spaceId);
+    const spaceKey = spaceKeyForWipe || (await getOrInitSpaceAesKey(spaceId));
     const actorSnap = await getDocFromServer(doc(db, 'users', keptAdminUid));
     const actorRaw = actorSnap.exists() ? (actorSnap.data() as Record<string, unknown>) : null;
     const decodedKeptAdmin = actorRaw ? await decodeUserProfileDoc(actorRaw, spaceKey) : null;

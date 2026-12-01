@@ -26,6 +26,18 @@
       },
       "required": ["authUid", "userId", "departmentId", "isActive", "createdAt", "updatedAt"]
     },
+    "AuthAlias": {
+      "title": "AuthAlias",
+      "description": "Ánh xạ tên đăng nhập sang email nội bộ khi quản trị viên đặt lại mật khẩu (không chứa PII)",
+      "type": "object",
+      "properties": {
+        "username": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-z0-9._\\-]+$" },
+        "authEmail": { "type": "string", "minLength": 11, "maxLength": 160, "pattern": "^[a-z0-9._\\-]+(\\+[a-z0-9]+)?@dama2\\.app$" },
+        "departmentId": { "type": "string", "maxLength": 64, "pattern": "^DAMA2$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["username", "authEmail", "departmentId", "updatedAt"]
+    },
     "UserProfile": {
       "title": "UserProfile",
       "description": "Hồ sơ nhân sự với toàn bộ thông tin tài khoản cá nhân được mã hóa AES-256-GCM",
@@ -289,6 +301,10 @@
     "/authBindings/{authUid}": {
       "schema": { "$ref": "#/entities/AuthBinding" },
       "description": "Ánh xạ Firebase Auth UID sang hồ sơ nhân sự"
+    },
+    "/authAliases/{aliasId}": {
+      "schema": { "$ref": "#/entities/AuthAlias" },
+      "description": "Ánh xạ tên đăng nhập sang email nội bộ khi quản trị viên đặt lại mật khẩu"
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },

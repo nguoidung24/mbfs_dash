@@ -73,6 +73,20 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidAliasId(id) {
+      return id is string && id.size() >= 2 && id.size() <= 64 && id.matches('^[a-z0-9._\\-]+$');
+    }
+
+    function isValidAuthAlias(data) {
+      return data.keys().hasAll(['username', 'authEmail', 'departmentId', 'updatedAt']) &&
+        data.keys().hasOnly(['username', 'authEmail', 'departmentId', 'updatedAt']) &&
+        isValidAliasId(data.username) &&
+        data.authEmail is string && data.authEmail.size() >= 11 && data.authEmail.size() <= 160 &&
+        data.authEmail.matches('^[a-z0-9._\\-]+(\\+[a-z0-9]+)?@dama2\\.app$') &&
+        isValidSpaceId(data.departmentId) &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidRolesList(roles) {
       return roles is list &&
         roles.size() >= 1 &&
@@ -356,6 +370,17 @@ service cloud.firestore {
       allow delete: if isValidId(authUid) && isSignedIn() &&
         resource != null &&
         existing().userId != defaultAdminUid(existing().departmentId);
+    }
+
+    // 3b. Username -> Internal Auth Alias Email (single exact doc get only, zero list, zero PII)
+    match /authAliases/{aliasId} {
+      allow get: if isValidAliasId(aliasId);
+      allow list: if false;
+      allow create, update: if isValidAliasId(aliasId) && isSignedIn() &&
+        isValidAuthAlias(incoming()) &&
+        incoming().username == aliasId &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidAliasId(aliasId) && isSignedIn();
     }
 
     // 4. Legacy authCredentials (read/write disabled; signed-in cleanup delete allowed)

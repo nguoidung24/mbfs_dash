@@ -6,6 +6,8 @@ import {
   Database,
   Download,
   Edit3,
+  Eye,
+  EyeOff,
   KeyRound,
   Lock,
   LogOut,
@@ -92,6 +94,10 @@ export function AdminView({
   const [editingUser, setEditingUser] = useState<UserProfile | null>(null);
   const [uUsername, setUUsername] = useState('');
   const [uInitialPassword, setUInitialPassword] = useState('');
+  const [uResetPassword, setUResetPassword] = useState('');
+  const [uResetPasswordConfirm, setUResetPasswordConfirm] = useState('');
+  const [uResetMustChange, setUResetMustChange] = useState(true);
+  const [uShowResetPassword, setUShowResetPassword] = useState(false);
   const [uEmail, setUEmail] = useState('');
   const [uName, setUName] = useState('');
   const [uCode, setUCode] = useState('');
@@ -238,6 +244,10 @@ export function AdminView({
     setEditingUser(null);
     setUUsername('');
     setUInitialPassword('');
+    setUResetPassword('');
+    setUResetPasswordConfirm('');
+    setUResetMustChange(true);
+    setUShowResetPassword(false);
     setUEmail('');
     setUName('');
     setUCode(`NV-${String(users.length + 1).padStart(2, '0')}`);
@@ -255,6 +265,10 @@ export function AdminView({
     const email = await fetchUserEmailForAdmin(u.uid);
     setUUsername(u.username || '');
     setUInitialPassword('');
+    setUResetPassword('');
+    setUResetPasswordConfirm('');
+    setUResetMustChange(u.uid !== currentUser.uid);
+    setUShowResetPassword(false);
     setUEmail(email);
     setUName(u.fullName);
     setUCode(u.employeeCode);
@@ -335,6 +349,17 @@ export function AdminView({
       setUserModalError('Vui lòng nhập đầy đủ mã nhân viên và họ tên.');
       return;
     }
+    const isResettingPassword = Boolean(editingUser?.authUid && (uResetPassword || uResetPasswordConfirm));
+    if (isResettingPassword) {
+      if (!uResetPassword) {
+        setUserModalError('Vui lòng nhập mật khẩu mới để đặt lại.');
+        return;
+      }
+      if (uResetPassword !== uResetPasswordConfirm) {
+        setUserModalError('Mật khẩu đặt lại xác nhận không khớp.');
+        return;
+      }
+    }
     setSavingUser(true);
     try {
       await saveUserByAdmin({
@@ -342,6 +367,9 @@ export function AdminView({
         input: {
           username: uUsername,
           initialPassword: uInitialPassword,
+          resetPassword: editingUser?.authUid && uResetPassword ? uResetPassword : undefined,
+          requirePasswordChangeOnReset:
+            editingUser?.authUid && uResetPassword ? uResetMustChange : undefined,
           email: uEmail,
           fullName: uName,
           employeeCode: uCode,
@@ -357,7 +385,9 @@ export function AdminView({
       setUserModalOpen(false);
       onNotify(
         editingUser
-          ? 'Đã cập nhật & mã hóa hồ sơ nhân sự.'
+          ? uResetPassword
+            ? 'Đã cập nhật hồ sơ nhân sự và đặt lại mật khẩu mới.'
+            : 'Đã cập nhật & mã hóa hồ sơ nhân sự.'
           : 'Đã tạo tài khoản Firebase Auth mới (người dùng sẽ phải đổi mật khẩu ở lần đăng nhập đầu).'
       );
     } catch (err) {
@@ -1593,9 +1623,74 @@ export function AdminView({
                   Mật khẩu phải gồm ít nhất 8 ký tự (chữ hoa, chữ thường, số và ký tự đặc biệt). Nhân sự sẽ bắt buộc đổi mật khẩu ở lần đăng nhập đầu tiên.
                 </p>
               ) : (
-                <p className="text-[11px] text-slate-500 -mt-2">
-                  Tài khoản xác thực qua Firebase Authentication; nhân sự tự đổi mật khẩu cá nhân sau khi đăng nhập.
-                </p>
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                      <KeyRound className="w-3.5 h-3.5 text-blue-600" />
+                      Đặt lại mật khẩu
+                    </span>
+                    <span className="text-[11px] text-slate-500">
+                      Để trống nếu giữ nguyên mật khẩu hiện tại
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Mật khẩu mới
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={uShowResetPassword ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          value={uResetPassword}
+                          onChange={(e) => setUResetPassword(e.target.value)}
+                          placeholder="Để trống nếu không đổi"
+                          className="w-full px-3 py-1.5 pr-8 text-sm bg-white border border-slate-300 rounded-lg"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setUShowResetPassword((v) => !v)}
+                          aria-label={uShowResetPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                        >
+                          {uShowResetPassword ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Nhập lại mật khẩu mới
+                      </label>
+                      <input
+                        type={uShowResetPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        value={uResetPasswordConfirm}
+                        onChange={(e) => setUResetPasswordConfirm(e.target.value)}
+                        placeholder="Xác nhận mật khẩu mới"
+                        disabled={!uResetPassword && !uResetPasswordConfirm}
+                        className="w-full px-3 py-1.5 text-sm bg-white border border-slate-300 rounded-lg disabled:bg-slate-100 disabled:text-slate-400"
+                      />
+                    </div>
+                  </div>
+                  {uResetPassword && (
+                    <label className="flex items-center gap-2 text-xs text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={uResetMustChange}
+                        onChange={(e) => setUResetMustChange(e.target.checked)}
+                        className="rounded border-slate-300 text-blue-600"
+                      />
+                      <span>Bắt buộc đổi mật khẩu ở lần đăng nhập tiếp theo</span>
+                    </label>
+                  )}
+                  <p className="text-[11px] text-slate-500">
+                    Mật khẩu mới cần ít nhất 8 ký tự gồm chữ hoa, chữ thường, số và ký tự đặc biệt.
+                  </p>
+                </div>
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
