@@ -343,9 +343,12 @@ export function getTaskUserAssignmentIntervals(
   const taskEnd = getTaskEffectiveEndDate(task);
 
   if (task.assignmentPeriods && task.assignmentPeriods.length > 0) {
-    const matched = task.assignmentPeriods.filter((p) => p.userId === userId);
+    const lastPeriodIdx = task.assignmentPeriods.length - 1;
+    const matched = task.assignmentPeriods
+      .map((p, idx) => ({ p, idx }))
+      .filter(({ p }) => p.userId === userId);
     if (matched.length > 0) {
-      return matched.map((p) => {
+      return matched.map(({ p, idx }) => {
         const from = p.fromDate || taskStart || taskEnd;
         let to = p.toDate || taskEnd || from;
         if (task.status === 'HUY' && taskEnd && to > taskEnd) {
@@ -354,10 +357,12 @@ export function getTaskUserAssignmentIntervals(
         if (from && to && to < from) {
           to = from;
         }
+        const isActiveAssigneeLastPeriod =
+          idx === lastPeriodIdx && task.assigneeId === userId;
         return {
           fromDate: from,
           toDate: to,
-          isActivePeriod: !p.toDate,
+          isActivePeriod: !p.toDate || isActiveAssigneeLastPeriod,
         };
       });
     }

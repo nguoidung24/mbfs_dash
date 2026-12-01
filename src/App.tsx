@@ -805,6 +805,7 @@ function AppContent() {
               currentUser={currentUser}
               users={users}
               groups={groups}
+              projects={projects}
               config={config}
               auditLogs={visibleAuditLogs}
               onNotify={showToast}

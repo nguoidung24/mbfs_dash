@@ -8,6 +8,7 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  FileCode2,
   KeyRound,
   Lock,
   LogOut,
@@ -23,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  Project,
   ROLE_LABELS,
   RoleCode,
   SystemAuditLog,
@@ -35,6 +37,18 @@ import {
   importDatabaseFromExcel,
   ImportSummary,
 } from '../lib/excelBackup';
+import {
+  BlankHoursMode,
+  HtmlImportOptions,
+  HtmlImportResult,
+  importWorkScheduleFromHtml,
+  matchHtmlEmployeesToUsers,
+  MAX_HTML_IMPORT_BYTES,
+  normalizeVietnameseName,
+  ParsedHtmlSchedule,
+  parseWorkScheduleHtml,
+  SAMPLE_HTML_TEMPLATE_URL,
+} from '../lib/htmlWorkImport';
 import {
   auth,
   DAMA2_SUPER_ADMIN_EMAIL,
@@ -59,13 +73,14 @@ import {
   wipeAllDepartmentData,
 } from '../lib/firestoreService';
 import { canConfigureWorkCalendar, canManageGroups, canManageUsers } from '../lib/rbac';
-import { formatTimestamp, getNormalizedWorkingWeekdays } from '../lib/time';
+import { formatDisplayDate, formatTimestamp, getNormalizedWorkingWeekdays } from '../lib/time';
 import { WorkCalendarConfigPanel } from './WorkCalendarConfigPanel';
 
 interface AdminViewProps {
   currentUser: UserProfile;
   users: UserProfile[];
   groups: WorkGroup[];
+  projects?: Project[];
   config: SystemConfig | null;
   auditLogs: SystemAuditLog[];
   onNotify: (msg: string) => void;
@@ -78,6 +93,7 @@ export function AdminView({
   currentUser,
   users,
   groups,
+  projects = [],
   config,
   auditLogs,
   onNotify,
@@ -152,10 +168,23 @@ export function AdminView({
 
   // Backup / Import / Wipe state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const htmlFileInputRef = useRef<HTMLInputElement | null>(null);
   const [exporting, setExporting] = useState(false);
   const [importing, setImporting] = useState(false);
   const [encryptingData, setEncryptingData] = useState(false);
   const [importResult, setImportResult] = useState<ImportSummary | null>(null);
+  const [htmlParsed, setHtmlParsed] = useState<ParsedHtmlSchedule | null>(null);
+  const [htmlImportOptions, setHtmlImportOptions] = useState<HtmlImportOptions>({
+    groupByTitle: true,
+    blankHoursMode: 'NONE',
+    defaultTaskStatus: 'HOAN_THANH',
+    defaultGroupId: '',
+    defaultProjectId: '',
+    employeeResolutions: {},
+  });
+  const [importingHtml, setImportingHtml] = useState(false);
+  const [htmlImportError, setHtmlImportError] = useState('');
+  const [htmlImportResult, setHtmlImportResult] = useState<HtmlImportResult | null>(null);
   const [dataError, setDataError] = useState('');
   const [wipeModalOpen, setWipeModalOpen] = useState(false);
   const [wipeConfirmText, setWipeConfirmText] = useState('');
@@ -585,6 +614,123 @@ export function AdminView({
       setDataError(err instanceof Error ? err.message : 'Import file Excel thất bại.');
     } finally {
       setImporting(false);
+    }
+  }
+
+  const htmlPreviewStats = useMemo(() => {
+    if (!htmlParsed) return null;
+    const activeEmpKeys = new Set(
+      htmlParsed.employees
+        .filter((e) => {
+          const res = htmlImportOptions.employeeResolutions[e.employeeKey];
+          return res && res.mode !== 'SKIP';
+        })
+        .map((e) => e.employeeKey)
+    );
+    const activeEntries = htmlParsed.entries.filter((entry) =>
+      activeEmpKeys.has(entry.employeeKey)
+    );
+    const taskKeys = new Set<string>();
+    let workLogCount = 0;
+    let totalHours = 0;
+
+    activeEntries.forEach((entry, idx) => {
+      const resolution = htmlImportOptions.employeeResolutions[entry.employeeKey];
+      const assigneeKey =
+        resolution?.mode === 'MAP_EXISTING' ? resolution.targetUid : entry.employeeKey;
+      const tKey = htmlImportOptions.groupByTitle
+        ? `${assigneeKey}|${normalizeVietnameseName(entry.title)}`
+        : `${assigneeKey}|${entry.workDate}|${idx}|${normalizeVietnameseName(entry.title)}`;
+      taskKeys.add(tKey);
+
+      const resolvedH =
+        entry.parsedHours !== null && entry.parsedHours > 0
+          ? entry.parsedHours
+          : htmlImportOptions.blankHoursMode === '4'
+          ? 4
+          : htmlImportOptions.blankHoursMode === '8'
+          ? 8
+          : 0;
+      if (resolvedH > 0) {
+        workLogCount += 1;
+        totalHours += resolvedH;
+      }
+    });
+
+    const newProfilesCount = htmlParsed.employees.filter(
+      (e) => htmlImportOptions.employeeResolutions[e.employeeKey]?.mode === 'CREATE_PROFILE'
+    ).length;
+
+    return {
+      activeEmployeeCount: activeEmpKeys.size,
+      newProfilesCount,
+      entryCount: activeEntries.length,
+      taskCount: taskKeys.size,
+      workLogCount,
+      totalHours: Math.round(totalHours * 100) / 100,
+    };
+  }, [htmlParsed, htmlImportOptions]);
+
+  async function handleHtmlFileSelected(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setDataError('');
+    setHtmlImportError('');
+    setHtmlImportResult(null);
+
+    const lower = file.name.toLowerCase();
+    if (!lower.endsWith('.html') && !lower.endsWith('.htm')) {
+      setDataError('Vui lòng chọn file có định dạng .html hoặc .htm.');
+      return;
+    }
+    if (file.size <= 0 || file.size > MAX_HTML_IMPORT_BYTES) {
+      setDataError('Dung lượng file HTML không hợp lệ (tối đa 15MB).');
+      return;
+    }
+
+    try {
+      const text = await file.text();
+      const parsed = parseWorkScheduleHtml(text, file.name);
+      const matched = matchHtmlEmployeesToUsers(parsed.employees, users);
+      setHtmlParsed(parsed);
+      setHtmlImportOptions({
+        groupByTitle: true,
+        blankHoursMode: 'NONE',
+        defaultTaskStatus: 'HOAN_THANH',
+        defaultGroupId: '',
+        defaultProjectId: '',
+        employeeResolutions: matched,
+      });
+    } catch (err) {
+      setDataError(err instanceof Error ? err.message : 'Không thể đọc file HTML.');
+    }
+  }
+
+  async function handleConfirmHtmlImport() {
+    if (!htmlParsed) return;
+    setHtmlImportError('');
+    setImportingHtml(true);
+    try {
+      const res = await importWorkScheduleFromHtml({
+        parsed: htmlParsed,
+        options: htmlImportOptions,
+        actor: currentUser,
+        groups,
+        projects,
+      });
+      setHtmlImportResult(res);
+      setHtmlParsed(null);
+      onNotify(
+        `Đã import thành công ${res.tasksCreated + res.tasksUpdated} công việc và ${res.workLogsCreated + res.workLogsUpdated} nhật ký giờ từ file HTML.`
+      );
+    } catch (err) {
+      setHtmlImportError(
+        err instanceof Error ? err.message : 'Import file HTML thất bại.'
+      );
+    } finally {
+      setImportingHtml(false);
     }
   }
 
@@ -1382,6 +1528,22 @@ export function AdminView({
             </div>
           )}
 
+          {htmlImportResult && (
+            <div className="p-4 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-950 space-y-1">
+              <div className="font-semibold">Import bảng công việc HTML hoàn tất:</div>
+              <div>
+                Nhân sự mới tạo: <strong className="tabular-nums">{htmlImportResult.createdUsers}</strong> ·
+                Công việc tạo mới: <strong className="tabular-nums">{htmlImportResult.tasksCreated}</strong> ·
+                Công việc cập nhật: <strong className="tabular-nums">{htmlImportResult.tasksUpdated}</strong> ·
+                Nhật ký giờ mới: <strong className="tabular-nums">{htmlImportResult.workLogsCreated}</strong> ·
+                Nhật ký cập nhật: <strong className="tabular-nums">{htmlImportResult.workLogsUpdated}</strong>
+                {htmlImportResult.skippedLockedTasks > 0 && (
+                  <span> · Bỏ qua {htmlImportResult.skippedLockedTasks} việc đã khóa</span>
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {/* Export Excel */}
             <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
@@ -1440,6 +1602,52 @@ export function AdminView({
                 <Upload className="w-4 h-4" />
                 {importing ? 'Đang nạp dữ liệu...' : 'Chọn file Excel (.xlsx) để Import'}
               </button>
+            </div>
+          </div>
+
+          {/* Import Work Schedule HTML */}
+          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="flex items-start gap-3 max-w-2xl">
+                <div className="w-9 h-9 rounded-lg bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0">
+                  <FileCode2 className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    Import bảng công việc từ file HTML (.html)
+                  </h3>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Đọc trực tiếp bảng theo dõi công việc xuất từ Google Sheets dạng HTML (cột <span className="font-medium">STT · CBNV · Vai trò</span> và các cụm ngày <span className="font-medium">Nội dung CV · Thời gian (Giờ) · Kết quả</span>), tự động đối chiếu nhân sự và cho phép xem trước trước khi lưu.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <input
+              ref={htmlFileInputRef}
+              type="file"
+              accept=".html,.htm"
+              onChange={handleHtmlFileSelected}
+              className="hidden"
+            />
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                disabled={importingHtml}
+                onClick={() => htmlFileInputRef.current?.click()}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-indigo-700 rounded-lg hover:bg-indigo-800 disabled:opacity-50"
+              >
+                <Upload className="w-4 h-4" />
+                Chọn file HTML (.html) để Import
+              </button>
+              <a
+                href={SAMPLE_HTML_TEMPLATE_URL}
+                download="Mau_import_cong_viec.html"
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100"
+              >
+                <Download className="w-4 h-4" />
+                Tải file mẫu HTML
+              </a>
             </div>
           </div>
 
@@ -2278,6 +2486,300 @@ export function AdminView({
               >
                 {deletingUser ? 'Đang xóa...' : 'Xác nhận xóa tài khoản'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* HTML Work Schedule Import Preview Modal */}
+      {htmlParsed && htmlPreviewStats && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 p-0 sm:p-4">
+          <div className="bg-white border border-slate-200 rounded-t-2xl sm:rounded-xl w-full max-w-4xl max-h-[92vh] flex flex-col pb-safe">
+            <div className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-slate-200">
+              <div className="min-w-0 pr-2">
+                <h3 className="text-base font-semibold text-slate-900 truncate">
+                  Xem trước &amp; ánh xạ Import HTML
+                </h3>
+                <p className="text-xs text-slate-500 truncate mt-0.5">
+                  File: {htmlParsed.fileName} · Từ{' '}
+                  {formatDisplayDate(htmlParsed.dates[0])} đến{' '}
+                  {formatDisplayDate(htmlParsed.dates[htmlParsed.dates.length - 1])} ({htmlParsed.dates.length} ngày)
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={importingHtml}
+                onClick={() => setHtmlParsed(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-6 overflow-y-auto space-y-5 flex-1">
+              {htmlImportError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                  {htmlImportError}
+                </div>
+              )}
+
+              {/* Summary KPIs */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                  <div className="text-[11px] text-slate-500">Nhân sự import</div>
+                  <div className="text-lg font-semibold text-slate-900 tabular-nums">
+                    {htmlPreviewStats.activeEmployeeCount}/{htmlParsed.employees.length}
+                  </div>
+                  {htmlPreviewStats.newProfilesCount > 0 && (
+                    <div className="text-[11px] text-amber-700">
+                      +{htmlPreviewStats.newProfilesCount} hồ sơ mới
+                    </div>
+                  )}
+                </div>
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                  <div className="text-[11px] text-slate-500">Công việc dự kiến</div>
+                  <div className="text-lg font-semibold text-slate-900 tabular-nums">
+                    {htmlPreviewStats.taskCount}
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    Từ {htmlPreviewStats.entryCount} dòng ngày
+                  </div>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                  <div className="text-[11px] text-slate-500">Nhật ký giờ dự kiến</div>
+                  <div className="text-lg font-semibold text-slate-900 tabular-nums">
+                    {htmlPreviewStats.workLogCount}
+                  </div>
+                  <div className="text-[11px] text-slate-500 tabular-nums">
+                    Tổng {htmlPreviewStats.totalHours} giờ
+                  </div>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                  <div className="text-[11px] text-slate-500">Mục bỏ qua / trống giờ</div>
+                  <div className="text-lg font-semibold text-slate-900 tabular-nums">
+                    {htmlParsed.skippedLeaveCount} / {htmlParsed.blankHoursCount}
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    Nghỉ phép / Chưa điền giờ
+                  </div>
+                </div>
+              </div>
+
+              {/* Import Options */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+                <div className="text-xs font-semibold text-slate-800">Tùy chọn xử lý dữ liệu</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                      Khi ô Thời gian (Giờ) để trống
+                    </label>
+                    <select
+                      value={htmlImportOptions.blankHoursMode}
+                      onChange={(e) =>
+                        setHtmlImportOptions((prev) => ({
+                          ...prev,
+                          blankHoursMode: e.target.value as BlankHoursMode,
+                        }))
+                      }
+                      className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                    >
+                      <option value="NONE">Chỉ tạo Công việc (không ghi Nhật ký giờ)</option>
+                      <option value="4">Mặc định 4 giờ / dòng công việc</option>
+                      <option value="8">Mặc định 8 giờ / dòng công việc</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                      Trạng thái công việc khi Import
+                    </label>
+                    <select
+                      value={htmlImportOptions.defaultTaskStatus}
+                      onChange={(e) =>
+                        setHtmlImportOptions((prev) => ({
+                          ...prev,
+                          defaultTaskStatus: e.target.value as 'HOAN_THANH' | 'DANG_THUC_HIEN',
+                        }))
+                      }
+                      className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                    >
+                      <option value="HOAN_THANH">Đã hoàn thành (dữ liệu tổng kết tháng)</option>
+                      <option value="DANG_THUC_HIEN">Đang thực hiện</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                      Nhóm việc mặc định (nếu nhân sự chưa thuộc nhóm)
+                    </label>
+                    <select
+                      value={htmlImportOptions.defaultGroupId}
+                      onChange={(e) =>
+                        setHtmlImportOptions((prev) => ({
+                          ...prev,
+                          defaultGroupId: e.target.value,
+                        }))
+                      }
+                      className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                    >
+                      <option value="">-- Không gán nhóm mặc định --</option>
+                      {groups.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                      Dự án áp dụng (tùy chọn)
+                    </label>
+                    <select
+                      value={htmlImportOptions.defaultProjectId}
+                      onChange={(e) =>
+                        setHtmlImportOptions((prev) => ({
+                          ...prev,
+                          defaultProjectId: e.target.value,
+                        }))
+                      }
+                      className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                    >
+                      <option value="">-- Không gắn dự án --</option>
+                      {projects.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.code} · {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-1">
+                  <input
+                    type="checkbox"
+                    checked={htmlImportOptions.groupByTitle}
+                    onChange={(e) =>
+                      setHtmlImportOptions((prev) => ({
+                        ...prev,
+                        groupByTitle: e.target.checked,
+                      }))
+                    }
+                    className="rounded border-slate-300"
+                  />
+                  Gộp các ngày có cùng tên công việc của từng nhân sự thành 1 công việc xuyên suốt
+                </label>
+              </div>
+
+              {/* Employee Mapping Table */}
+              <div className="border border-slate-200 rounded-xl overflow-hidden">
+                <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-800">
+                    Đối chiếu nhân sự trong file ({htmlParsed.employees.length})
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    Hồ sơ tạo mới có thể kích hoạt đăng nhập sau tại tab Nhân sự
+                  </span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-white border-b border-slate-200 text-slate-500">
+                      <tr>
+                        <th className="text-left px-3 py-2 font-medium">CBNV (trong HTML)</th>
+                        <th className="text-left px-3 py-2 font-medium">Vai trò</th>
+                        <th className="text-right px-3 py-2 font-medium">Dòng CV</th>
+                        <th className="text-right px-3 py-2 font-medium">Giờ ghi nhận</th>
+                        <th className="text-left px-3 py-2 font-medium">Ánh xạ tài khoản</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {htmlParsed.employees.map((emp) => {
+                        const res = htmlImportOptions.employeeResolutions[emp.employeeKey] || {
+                          mode: 'CREATE_PROFILE',
+                        };
+                        const selectValue =
+                          res.mode === 'MAP_EXISTING'
+                            ? `MAP:${res.targetUid}`
+                            : res.mode;
+                        return (
+                          <tr key={emp.employeeKey} className="hover:bg-slate-50">
+                            <td className="px-3 py-2 font-medium text-slate-900">
+                              {emp.fullName}
+                            </td>
+                            <td className="px-3 py-2 text-slate-600">
+                              {emp.roleTitle || '—'}
+                            </td>
+                            <td className="px-3 py-2 text-right tabular-nums text-slate-700">
+                              {emp.entryCount}
+                            </td>
+                            <td className="px-3 py-2 text-right tabular-nums text-slate-700">
+                              {emp.explicitHoursTotal > 0 ? `${emp.explicitHoursTotal}h` : '—'}
+                            </td>
+                            <td className="px-3 py-2">
+                              <select
+                                value={selectValue}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setHtmlImportOptions((prev) => ({
+                                    ...prev,
+                                    employeeResolutions: {
+                                      ...prev.employeeResolutions,
+                                      [emp.employeeKey]: val.startsWith('MAP:')
+                                        ? { mode: 'MAP_EXISTING', targetUid: val.slice(4) }
+                                        : val === 'SKIP'
+                                        ? { mode: 'SKIP' }
+                                        : { mode: 'CREATE_PROFILE' },
+                                    },
+                                  }));
+                                }}
+                                className="w-full max-w-xs px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                              >
+                                <option value="CREATE_PROFILE">
+                                  + Tạo hồ sơ mới (chưa kích hoạt Auth)
+                                </option>
+                                <option value="SKIP">-- Bỏ qua nhân sự này --</option>
+                                <optgroup label="Khớp vào nhân sự hiện có">
+                                  {users.map((u) => (
+                                    <option key={u.uid} value={`MAP:${u.uid}`}>
+                                      {u.fullName} {u.username ? `(@${u.username})` : ''}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              </select>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-4 border-t border-slate-200 bg-slate-50 rounded-b-xl">
+              <div className="text-xs text-slate-600">
+                Sẽ import <strong className="tabular-nums">{htmlPreviewStats.taskCount}</strong> công việc và{' '}
+                <strong className="tabular-nums">{htmlPreviewStats.workLogCount}</strong> nhật ký giờ (mã hóa AES-256-GCM).
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={importingHtml}
+                  onClick={() => setHtmlParsed(null)}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  disabled={importingHtml || htmlPreviewStats.entryCount === 0}
+                  onClick={handleConfirmHtmlImport}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-indigo-700 rounded-lg hover:bg-indigo-800 disabled:opacity-50"
+                >
+                  <Upload className="w-4 h-4" />
+                  {importingHtml ? 'Đang import...' : 'Xác nhận Import HTML'}
+                </button>
+              </div>
             </div>
           </div>
         </div>
