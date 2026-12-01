@@ -21,6 +21,7 @@ import {
   PanelLeftOpen,
   Plus,
   Settings,
+  Table2,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -73,6 +74,7 @@ import { EditTaskModal } from './components/EditTaskModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { MyWorkspaceView } from './components/MyWorkspaceView';
 import { ProjectsView } from './components/ProjectsView';
+import { RawWorkStatsView } from './components/RawWorkStatsView';
 import { StaffWorkStatsView } from './components/StaffWorkStatsView';
 import { TaskDetailDrawer } from './components/TaskDetailDrawer';
 import { TaskListView } from './components/TaskListView';
@@ -87,6 +89,7 @@ type NavSection =
   | 'LIST'
   | 'PROJECTS'
   | 'STAFF_STATS'
+  | 'RAW_STATS'
   | 'ADMIN';
 
 const SECTION_TITLES: Record<NavSection, string> = {
@@ -95,6 +98,7 @@ const SECTION_TITLES: Record<NavSection, string> = {
   LIST: 'Danh sách công việc',
   PROJECTS: 'Dự án',
   STAFF_STATS: 'Thống kê công việc',
+  RAW_STATS: 'Thống kê việc (Thô)',
   ADMIN: 'Quản trị phòng ban',
 };
 
@@ -436,6 +440,7 @@ function AppContent() {
     { id: 'LIST' as NavSection, label: 'Danh sách công việc', icon: ListTodo, visible: true },
     { id: 'PROJECTS' as NavSection, label: 'Dự án', icon: FolderKanban, visible: true },
     { id: 'STAFF_STATS' as NavSection, label: 'Thống kê công việc', icon: UserCheck, visible: true },
+    { id: 'RAW_STATS' as NavSection, label: 'Thống kê việc (Thô)', icon: Table2, visible: true },
     {
       id: 'ADMIN' as NavSection,
       label: isAdminUser(currentUser) ? 'Quản trị phòng ban' : 'Cơ cấu & Nhân sự',
@@ -787,6 +792,21 @@ function AppContent() {
 
           {activeNav === 'STAFF_STATS' && (
             <StaffWorkStatsView
+              currentUser={currentUser}
+              scopedUsers={scopedUsers}
+              allUsers={users}
+              tasks={visibleTasks}
+              projects={visibleProjects}
+              groups={scopedGroups}
+              workLogs={visibleWorkLogs}
+              config={config}
+              onSelectTask={(t) => setSelectedTaskId(t.id)}
+              onNotify={showToast}
+            />
+          )}
+
+          {activeNav === 'RAW_STATS' && (
+            <RawWorkStatsView
               currentUser={currentUser}
               scopedUsers={scopedUsers}
               allUsers={users}
