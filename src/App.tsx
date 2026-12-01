@@ -400,6 +400,12 @@ function AppContent() {
     config,
   });
 
+  useEffect(() => {
+    if (currentUser && activeNav === 'ADMIN' && !canViewAdminSection(currentUser)) {
+      setActiveNav('DASHBOARD');
+    }
+  }, [currentUser, activeNav]);
+
   if (!authReady) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">

@@ -79,6 +79,7 @@ import {
   canConfigureWorkCalendar,
   canManageGroups,
   canManageProjectMembers,
+  canManageUsers,
   canSubmitTask,
   hasRole,
   isAdminUser,
@@ -3690,6 +3691,9 @@ export async function saveUserByAdmin(params: {
   allUsers: UserProfile[];
 }): Promise<void> {
   const { existing, input, actor, allUsers } = params;
+  if (!canManageUsers(actor)) {
+    throw new Error('Chỉ Trưởng phòng, Phó phòng hoặc Quản trị hệ thống mới có quyền quản lý nhân sự.');
+  }
   const uid = existing ? existing.uid : makeId('usr');
   const username = normalizeUsername(existing?.username || input.username);
   const emailLower = input.email.trim().toLowerCase();
@@ -3998,6 +4002,9 @@ export async function toggleUserLockByAdmin(params: {
   allUsers: UserProfile[];
 }): Promise<void> {
   const { targetUser, nextActive, actor, allUsers } = params;
+  if (!canManageUsers(actor)) {
+    throw new Error('Chỉ Trưởng phòng, Phó phòng hoặc Quản trị hệ thống mới có quyền khóa/mở khóa tài khoản.');
+  }
   if (!targetUser.authUid || !targetUser.encryptedAccount) {
     throw new Error(
       'Tài khoản cũ chưa kích hoạt Firebase Auth & mã hóa dữ liệu. Vui lòng bấm "Kích hoạt Auth" hoặc "Sửa" cho nhân sự này trước.'
@@ -4066,6 +4073,10 @@ export async function activateLegacyUserAuthByAdmin(params: {
     actor,
     allUsers,
   } = params;
+
+  if (!canManageUsers(actor)) {
+    throw new Error('Chỉ Trưởng phòng, Phó phòng hoặc Quản trị hệ thống mới có quyền kích hoạt tài khoản.');
+  }
 
   if (targetUser.authUid) {
     throw new Error('Nhân sự này đã được kích hoạt tài khoản Firebase Auth.');
@@ -4349,6 +4360,9 @@ export async function deleteUserAccountByAdmin(params: {
   allUsers: UserProfile[];
 }): Promise<void> {
   const { targetUser, actor, allUsers } = params;
+  if (!canManageUsers(actor)) {
+    throw new Error('Chỉ Trưởng phòng, Phó phòng hoặc Quản trị hệ thống mới có quyền xóa tài khoản.');
+  }
   const defaultAdminUid = getDefaultAdminUid();
   if (targetUser.uid === defaultAdminUid) {
     throw new Error('Không thể xóa tài khoản Quản trị viên gốc của hệ thống.');
@@ -4486,6 +4500,9 @@ export async function saveSystemConfigByAdmin(params: {
   allUsers: UserProfile[];
 }): Promise<void> {
   const { config, actor, allUsers } = params;
+  if (!canManageUsers(actor)) {
+    throw new Error('Chỉ Trưởng phòng, Phó phòng hoặc Quản trị hệ thống mới có quyền thay đổi cấu hình hệ thống.');
+  }
   const spaceId = getActiveSpaceId();
   const cfgId = getSystemConfigDocId();
   const calendar = sanitizeWorkCalendarPayload({

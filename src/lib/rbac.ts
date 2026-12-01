@@ -53,19 +53,19 @@ export function getRoleRank(user: UserProfile | null | undefined): number {
 }
 
 export function canManageUsers(user: UserProfile | null | undefined): boolean {
-  return Boolean(user && user.isActive);
+  return isLeadershipUser(user);
 }
 
 export function canManageGroups(user: UserProfile | null | undefined): boolean {
-  return Boolean(user && user.isActive);
+  return isLeadershipUser(user);
 }
 
 export function canViewAdminSection(user: UserProfile | null | undefined): boolean {
-  return Boolean(user && user.isActive);
+  return isLeadershipUser(user);
 }
 
 export function canConfigureWorkCalendar(user: UserProfile | null | undefined): boolean {
-  return Boolean(user && user.isActive);
+  return isLeadershipUser(user);
 }
 
 export function canCreateProject(user: UserProfile | null | undefined): boolean {
