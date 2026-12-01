@@ -10,7 +10,6 @@ import {
 import {
   BarChart3,
   Building2,
-  CalendarClock,
   CheckCircle2,
   FolderKanban,
   Kanban,
@@ -35,7 +34,6 @@ import {
   UserProfile,
   WorkGroup,
   WorkLog,
-  WorkLogUnlock,
 } from './types/domain';
 import {
   auth,
@@ -54,7 +52,6 @@ import {
   decodeUserProfiles,
   decodeWorkGroups,
   decodeWorkLogs,
-  decodeWorkLogUnlocks,
   logoutSession,
   restoreCurrentSession,
 } from './lib/firestoreService';
@@ -81,7 +78,6 @@ import { ProjectsView } from './components/ProjectsView';
 import { StaffWorkStatsView } from './components/StaffWorkStatsView';
 import { TaskDetailDrawer } from './components/TaskDetailDrawer';
 import { TaskListView } from './components/TaskListView';
-import { WorkLogsView } from './components/WorkLogsView';
 import { NotificationBell } from './components/NotificationBell';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -93,7 +89,6 @@ type NavSection =
   | 'KANBAN'
   | 'LIST'
   | 'PROJECTS'
-  | 'WORKLOGS'
   | 'STAFF_STATS'
   | 'ADMIN';
 
@@ -103,7 +98,6 @@ const SECTION_TITLES: Record<NavSection, string> = {
   KANBAN: 'Bảng công việc',
   LIST: 'Danh sách công việc',
   PROJECTS: 'Dự án',
-  WORKLOGS: 'Nhật ký làm việc',
   STAFF_STATS: 'Thống kê công việc',
   ADMIN: 'Quản trị phòng ban',
 };
@@ -118,7 +112,6 @@ function AppContent() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [workLogs, setWorkLogs] = useState<WorkLog[]>([]);
-  const [unlocks, setUnlocks] = useState<WorkLogUnlock[]>([]);
   const [config, setConfig] = useState<SystemConfig | null>(null);
   const [auditLogs, setAuditLogs] = useState<SystemAuditLog[]>([]);
 
@@ -212,7 +205,6 @@ function AppContent() {
     setProjects([]);
     setTasks([]);
     setWorkLogs([]);
-    setUnlocks([]);
     setAuditLogs([]);
     setConfig(null);
     setSelectedTaskId(null);
@@ -318,20 +310,6 @@ function AppContent() {
       (err) => handleFirestoreError(err, OperationType.LIST, 'workLogs')
     );
 
-    const unsubUnlocks = onSnapshot(
-      query(collection(db, 'workLogUnlocks'), where('departmentId', '==', spaceId)),
-      (snap) => {
-        decodeWorkLogUnlocks(
-          snap.docs.map((d) => d.data() as Record<string, unknown>),
-          spaceId
-        ).then((decoded) => {
-          if (cancelled) return;
-          setUnlocks(decoded);
-        });
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'workLogUnlocks')
-    );
-
     const unsubConfig = onSnapshot(
       doc(db, 'systemConfigs', cfgDocId),
       (snap) => {
@@ -365,31 +343,25 @@ function AppContent() {
       unsubProjects();
       unsubTasks();
       unsubWorkLogs();
-      unsubUnlocks();
       unsubConfig();
       unsubAudits();
     };
   }, [authReady, currentUser?.uid, mustChangePassword, syncSuspended]);
-
-  const visibleProjects = useMemo(
-    () => getVisibleProjects(currentUser, projects),
-    [currentUser, projects]
-  );
 
   const visibleTasks = useMemo(
     () => getVisibleTasks(currentUser, tasks, projects, groups),
     [currentUser, tasks, projects, groups]
   );
 
+  const visibleProjects = useMemo(
+    () => getVisibleProjects(currentUser, projects, visibleTasks),
+    [currentUser, projects, visibleTasks]
+  );
+
   const visibleWorkLogs = useMemo(
     () => getVisibleWorkLogs(currentUser, workLogs, visibleTasks, projects, groups),
     [currentUser, workLogs, visibleTasks, projects, groups]
   );
-
-  const visibleUnlocks = useMemo(() => {
-    if (!currentUser) return [];
-    return unlocks;
-  }, [currentUser, unlocks]);
 
   const visibleAuditLogs = useMemo(
     () => getVisibleAuditLogs(currentUser, auditLogs, visibleTasks, projects),
@@ -400,6 +372,14 @@ function AppContent() {
     () => getScopedUsers(currentUser, users, projects, groups),
     [currentUser, users, projects, groups]
   );
+
+  const visibleTaskFilterUsers = useMemo(() => {
+    const allowedIds = new Set(scopedUsers.map((u) => u.uid));
+    for (const t of visibleTasks) {
+      if (t.assigneeId) allowedIds.add(t.assigneeId);
+    }
+    return users.filter((u) => u.isActive && allowedIds.has(u.uid));
+  }, [scopedUsers, visibleTasks, users]);
 
   const scopedGroups = useMemo(
     () => getScopedGroups(currentUser, groups),
@@ -416,7 +396,6 @@ function AppContent() {
     tasks: visibleTasks,
     projects: visibleProjects,
     groups,
-    workLogs: visibleWorkLogs,
     config,
   });
 
@@ -461,7 +440,6 @@ function AppContent() {
     { id: 'KANBAN' as NavSection, label: 'Bảng công việc', icon: Kanban, visible: true },
     { id: 'LIST' as NavSection, label: 'Danh sách công việc', icon: ListTodo, visible: true },
     { id: 'PROJECTS' as NavSection, label: 'Dự án', icon: FolderKanban, visible: true },
-    { id: 'WORKLOGS' as NavSection, label: 'Nhật ký làm việc', icon: CalendarClock, visible: true },
     { id: 'STAFF_STATS' as NavSection, label: 'Thống kê công việc', icon: UserCheck, visible: true },
     {
       id: 'ADMIN' as NavSection,
@@ -776,6 +754,7 @@ function AppContent() {
             <KanbanBoard
               tasks={visibleTasks.filter((t) => t.status !== 'HUY')}
               users={users}
+              filterUsers={visibleTaskFilterUsers}
               projects={visibleProjects}
               currentUser={currentUser}
               onSelectTask={(t) => setSelectedTaskId(t.id)}
@@ -789,7 +768,7 @@ function AppContent() {
               users={users}
               groups={groups}
               projects={visibleProjects}
-              filterUsers={scopedUsers}
+              filterUsers={visibleTaskFilterUsers}
               filterGroups={scopedGroups}
               hideGroupFilter={false}
               hideAssigneeFilter={false}
@@ -816,20 +795,6 @@ function AppContent() {
                 setCreateTaskProjectId(prjId);
                 setCreateTaskOpen(true);
               }}
-              onNotify={showToast}
-            />
-          )}
-
-          {activeNav === 'WORKLOGS' && (
-            <WorkLogsView
-              currentUser={currentUser}
-              users={users}
-              tasks={visibleTasks}
-              projects={visibleProjects}
-              groups={scopedGroups}
-              workLogs={visibleWorkLogs}
-              unlocks={visibleUnlocks}
-              config={config}
               onNotify={showToast}
             />
           )}
@@ -891,6 +856,7 @@ function AppContent() {
           users={users}
           groups={groups}
           projects={visibleProjects}
+          config={config}
           defaultProjectId={createTaskProjectId}
           existingTaskCount={tasks.length}
           onSaved={showToast}

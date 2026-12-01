@@ -503,17 +503,22 @@ export function AdminView({
 
   async function handleSaveConfig(e: React.FormEvent) {
     e.preventDefault();
+    const parsedLockHour = Number(lockHour);
+    const parsedLockMinute = Number(lockMinute);
+    const parsedReminderHour = Number(reminderHour);
+    const parsedReminderMinute = Number(reminderMinute);
     await saveSystemConfigByAdmin({
       config: {
-        lockHour: Math.min(23, Math.max(0, Number(lockHour) || 23)),
-        lockMinute: Math.min(59, Math.max(0, Number(lockMinute) || 59)),
-        reminderHour: Math.min(23, Math.max(0, Number(reminderHour) || 17)),
-        reminderMinute: Math.min(59, Math.max(0, Number(reminderMinute) || 30)),
+        lockHour: Number.isFinite(parsedLockHour) ? Math.min(23, Math.max(0, parsedLockHour)) : 23,
+        lockMinute: Number.isFinite(parsedLockMinute) ? Math.min(59, Math.max(0, parsedLockMinute)) : 59,
+        reminderHour: Number.isFinite(parsedReminderHour) ? Math.min(23, Math.max(0, parsedReminderHour)) : 17,
+        reminderMinute: Number.isFinite(parsedReminderMinute) ? Math.min(59, Math.max(0, parsedReminderMinute)) : 30,
         timezone: 'Asia/Ho_Chi_Minh',
         defaultLabels: config?.defaultLabels || [],
         workingWeekdays: getNormalizedWorkingWeekdays(config),
         holidays: config?.holidays || [],
         extraWorkingDates: config?.extraWorkingDates || [],
+        allowPastTaskDates: Boolean(config?.allowPastTaskDates),
       },
       actor: currentUser,
       allUsers: users,
@@ -1144,11 +1149,11 @@ export function AdminView({
           >
             <div className="border-b border-slate-200 pb-3">
               <h3 className="text-sm font-semibold text-slate-900">
-                Giờ khóa nhật ký &amp; Nhắc nhở (UTC+7)
+                Giờ nhắc Tạo/Giao việc &amp; Khóa ngày (UTC+7)
               </h3>
               {!isAdmin && (
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Chỉ Quản trị hệ thống được thay đổi giờ khóa nhật ký và giờ nhắc nhở.
+                  Chỉ Quản trị hệ thống được thay đổi giờ khóa ngày và giờ nhắc nhở.
                 </p>
               )}
             </div>
@@ -1156,7 +1161,7 @@ export function AdminView({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Giờ khóa nhật ký ngày
+                  Giờ khóa ngày làm việc
                 </label>
                 <div className="flex items-center gap-2">
                   <input
@@ -1183,7 +1188,7 @@ export function AdminView({
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Giờ nhắc nhở cuối ngày
+                  Giờ nhắc Tạo/Giao việc trong ngày
                 </label>
                 <div className="flex items-center gap-2">
                   <input

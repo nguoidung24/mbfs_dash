@@ -148,7 +148,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
             {permission === 'default' && (
               <div className="space-y-2">
                 <p className="text-[11px] text-slate-600 leading-relaxed">
-                  Cho phép thông báo để nhận cảnh báo khi có công việc mới, kết quả duyệt hoặc nhắc ghi nhật ký cuối ngày.
+                  Cho phép thông báo để nhận cảnh báo khi có công việc mới, kết quả duyệt hoặc nhắc Tạo/Giao việc lúc 17:30.
                 </p>
                 <button
                   type="button"

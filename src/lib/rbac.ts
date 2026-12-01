@@ -89,15 +89,51 @@ export function getManagedProjects(
   projects: Project[]
 ): Project[] {
   if (!actor || !actor.isActive) return [];
-  return projects;
+  if (isLeadershipUser(actor)) return projects;
+  return projects.filter((p) => p.pmId === actor.uid);
+}
+
+export function isDirectlyInvolvedInTask(
+  actor: UserProfile | null | undefined,
+  task: TaskItem
+): boolean {
+  if (!actor || !actor.isActive) return false;
+  if (
+    task.creatorId === actor.uid ||
+    task.assigneeId === actor.uid ||
+    (task.submitterId && task.submitterId === actor.uid) ||
+    task.reviewerId === actor.uid
+  ) {
+    return true;
+  }
+  if (
+    Array.isArray(task.assignmentPeriods) &&
+    task.assignmentPeriods.some((p) => p.userId === actor.uid)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function getVisibleProjects(
   actor: UserProfile | null | undefined,
-  projects: Project[]
+  projects: Project[],
+  tasks: TaskItem[] = []
 ): Project[] {
   if (!actor || !actor.isActive) return [];
-  return projects;
+  if (isLeadershipUser(actor)) return projects;
+  const relatedTaskProjectIds = new Set(
+    tasks
+      .filter((t) => Boolean(t.projectId) && isDirectlyInvolvedInTask(actor, t))
+      .map((t) => t.projectId)
+  );
+  return projects.filter(
+    (p) =>
+      p.pmId === actor.uid ||
+      p.createdBy === actor.uid ||
+      p.memberIds.includes(actor.uid) ||
+      relatedTaskProjectIds.has(p.id)
+  );
 }
 
 export function getManagedGroupIds(
@@ -106,7 +142,18 @@ export function getManagedGroupIds(
 ): Set<string> {
   const ids = new Set<string>();
   if (!actor || !actor.isActive) return ids;
-  for (const g of groups) ids.add(g.id);
+  if (isLeadershipUser(actor)) {
+    for (const g of groups) ids.add(g.id);
+    return ids;
+  }
+  for (const g of groups) {
+    if (
+      g.leaderId === actor.uid ||
+      (actor.groupId === g.id && hasRole(actor, 'TRUONG_NHOM'))
+    ) {
+      ids.add(g.id);
+    }
+  }
   return ids;
 }
 
@@ -115,17 +162,53 @@ export function getScopedGroups(
   groups: WorkGroup[]
 ): WorkGroup[] {
   if (!actor || !actor.isActive) return [];
-  return groups;
+  if (isLeadershipUser(actor)) return groups;
+  const managedIds = getManagedGroupIds(actor, groups);
+  return groups.filter(
+    (g) =>
+      managedIds.has(g.id) ||
+      g.id === actor.groupId ||
+      g.leaderId === actor.uid ||
+      (Array.isArray(g.memberUids) && g.memberUids.includes(actor.uid))
+  );
 }
 
 export function getScopedUsers(
   actor: UserProfile | null | undefined,
   allUsers: UserProfile[],
-  _projects: Project[],
-  _groups: WorkGroup[] = []
+  projects: Project[],
+  groups: WorkGroup[] = []
 ): UserProfile[] {
   if (!actor || !actor.isActive) return [];
-  return allUsers.filter((u) => u.isActive);
+  const activeUsers = allUsers.filter((u) => u.isActive);
+  if (isLeadershipUser(actor)) return activeUsers;
+
+  const allowedIds = new Set<string>([actor.uid]);
+  const managedGroupIds = getManagedGroupIds(actor, groups);
+  if (managedGroupIds.size > 0) {
+    for (const u of activeUsers) {
+      for (const gid of managedGroupIds) {
+        if (isUserInGroup(u, gid, groups)) {
+          allowedIds.add(u.uid);
+          break;
+        }
+      }
+    }
+  }
+  for (const p of projects) {
+    if (p.pmId === actor.uid) {
+      allowedIds.add(p.pmId);
+      for (const mId of p.memberIds || []) {
+        allowedIds.add(mId);
+      }
+    }
+  }
+  for (const u of activeUsers) {
+    if (u.managerId === actor.uid) {
+      allowedIds.add(u.uid);
+    }
+  }
+  return activeUsers.filter((u) => allowedIds.has(u.uid));
 }
 
 export function isUserInGroup(
@@ -183,6 +266,17 @@ export function canApproveTask(
   );
 }
 
+export function canSubmitTask(
+  actor: UserProfile | null | undefined,
+  task: TaskItem
+): boolean {
+  if (!actor || !actor.isActive || task.isLocked) return false;
+  if (task.submitterId) {
+    return actor.uid === task.submitterId;
+  }
+  return actor.uid === task.assigneeId;
+}
+
 export function canReviewTask(
   actor: UserProfile | null | undefined,
   task: TaskItem,
@@ -219,35 +313,87 @@ export function canCancelTask(
   return Boolean(actor && actor.isActive && !task.isLocked);
 }
 
+export function isTaskRelatedToUser(
+  actor: UserProfile | null | undefined,
+  task: TaskItem,
+  projects: Project[],
+  groups: WorkGroup[] = [],
+  allTasks: TaskItem[] = []
+): boolean {
+  if (!actor || !actor.isActive) return false;
+  if (isLeadershipUser(actor)) return true;
+  if (isDirectlyInvolvedInTask(actor, task)) return true;
+
+  if (
+    task.projectId &&
+    projects.some((p) => p.id === task.projectId && p.pmId === actor.uid)
+  ) {
+    return true;
+  }
+
+  if (task.groupId) {
+    const managedGroupIds = getManagedGroupIds(actor, groups);
+    if (managedGroupIds.has(task.groupId)) {
+      return true;
+    }
+  }
+
+  if (
+    allTasks.some(
+      (child) =>
+        child.parentTaskId === task.id && isDirectlyInvolvedInTask(actor, child)
+    )
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 export function getVisibleTasks(
   actor: UserProfile | null | undefined,
   tasks: TaskItem[],
-  _projects: Project[],
-  _groups: WorkGroup[] = []
+  projects: Project[],
+  groups: WorkGroup[] = []
 ): TaskItem[] {
   if (!actor || !actor.isActive) return [];
-  return tasks;
+  if (isLeadershipUser(actor)) return tasks;
+  return tasks.filter((t) => isTaskRelatedToUser(actor, t, projects, groups, tasks));
 }
 
 export function getVisibleWorkLogs(
   actor: UserProfile | null | undefined,
   workLogs: WorkLog[],
-  _visibleTasks: TaskItem[],
+  visibleTasks: TaskItem[],
   _projects: Project[],
   _groups: WorkGroup[] = []
 ): WorkLog[] {
   if (!actor || !actor.isActive) return [];
-  return workLogs;
+  if (isLeadershipUser(actor)) return workLogs;
+  const visibleTaskIds = new Set(visibleTasks.map((t) => t.id));
+  return workLogs.filter(
+    (w) => w.userId === actor.uid || visibleTaskIds.has(w.taskId)
+  );
 }
 
 export function getVisibleAuditLogs(
   actor: UserProfile | null | undefined,
   auditLogs: SystemAuditLog[],
-  _visibleTasks: TaskItem[],
-  _projects: Project[]
+  visibleTasks: TaskItem[],
+  projects: Project[]
 ): SystemAuditLog[] {
   if (!actor || !actor.isActive) return [];
-  return auditLogs;
+  if (isLeadershipUser(actor)) return auditLogs;
+  const visibleTaskIds = new Set(visibleTasks.map((t) => t.id));
+  const visibleProjectIds = new Set(
+    getVisibleProjects(actor, projects, visibleTasks).map((p) => p.id)
+  );
+  return auditLogs.filter((log) => {
+    if (log.actorId === actor.uid) return true;
+    if (log.targetType === 'task' && visibleTaskIds.has(log.targetId)) return true;
+    if (log.targetType === 'project' && visibleProjectIds.has(log.targetId)) return true;
+    return false;
+  });
 }
 
 export function buildParticipantIds(params: {

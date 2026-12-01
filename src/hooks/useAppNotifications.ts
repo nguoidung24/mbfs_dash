@@ -5,10 +5,13 @@ import {
   TaskItem,
   UserProfile,
   WorkGroup,
-  WorkLog,
 } from '../types/domain';
 import { canReviewTask } from '../lib/rbac';
-import { evaluateWorkCalendarDay, getVietnamNowParts } from '../lib/time';
+import {
+  evaluateWorkCalendarDay,
+  getDateStrFromTimestamp,
+  getVietnamNowParts,
+} from '../lib/time';
 
 export type BrowserNotificationPermission =
   | 'default'
@@ -64,10 +67,9 @@ export function useAppNotifications(params: {
   tasks: TaskItem[];
   projects: Project[];
   groups: WorkGroup[];
-  workLogs: WorkLog[];
   config: SystemConfig | null;
 }) {
-  const { currentUser, tasks, projects, groups, workLogs, config } = params;
+  const { currentUser, tasks, projects, groups, config } = params;
 
   const [permission, setPermission] = useState<BrowserNotificationPermission>(
     getInitialPermission
@@ -141,7 +143,7 @@ export function useAppNotifications(params: {
         }
         await showSystemNotification(
           'Đã bật thông báo',
-          'Bạn sẽ nhận được thông báo khi có công việc mới, kết quả duyệt hoặc nhắc ghi nhật ký.',
+          'Bạn sẽ nhận được thông báo khi có công việc mới, kết quả duyệt hoặc nhắc Tạo/Giao việc lúc 17:30.',
           'dama2-welcome'
         );
         return { permission: result, message: 'Đã bật thông báo trên thiết bị này.' };
@@ -329,31 +331,34 @@ export function useAppNotifications(params: {
     taskSnapshotRef.current = nextMap;
   }, [tasks, currentUser, projects, groups, pushNotification]);
 
-  // Daily worklog reminder based on SystemConfig reminderHour/reminderMinute
+  // Daily 17:30 reminder when account has not created/assigned any task today
   useEffect(() => {
-    if (!currentUser || !config) return;
+    if (!currentUser) return;
 
     const checkReminder = () => {
       const { dateStr, hour, minute } = getVietnamNowParts();
       const calDay = evaluateWorkCalendarDay(dateStr, config);
       if (!calDay.isWorkingDay) return;
 
-      const reminderHour = config.reminderHour ?? 17;
-      const reminderMinute = config.reminderMinute ?? 0;
-      const lockHour = config.lockHour ?? 23;
-      const lockMinute = config.lockMinute ?? 59;
+      const reminderHour = config?.reminderHour ?? 17;
+      const reminderMinute = config?.reminderMinute ?? 30;
+      const lockHour = config?.lockHour ?? 23;
+      const lockMinute = config?.lockMinute ?? 59;
 
       const nowTotal = hour * 60 + minute;
       const reminderTotal = reminderHour * 60 + reminderMinute;
       const lockTotal = lockHour * 60 + lockMinute;
       if (nowTotal < reminderTotal || nowTotal > lockTotal) return;
 
-      const hasTodayLog = workLogs.some(
-        (w) => w.userId === currentUser.uid && w.workDate === dateStr
-      );
-      if (hasTodayLog) return;
+      const hasCreatedTaskToday = tasks.some((t) => {
+        if (t.creatorId !== currentUser.uid) return false;
+        const createdDate = getDateStrFromTimestamp(t.createdAt);
+        if (createdDate) return createdDate === dateStr;
+        return !t.createdAt;
+      });
+      if (hasCreatedTaskToday) return;
 
-      const storageKey = `dama2_wl_reminded_${currentUser.uid}_${dateStr}`;
+      const storageKey = `dama2_task_create_reminded_${currentUser.uid}_${dateStr}`;
       try {
         if (localStorage.getItem(storageKey) === '1') return;
         localStorage.setItem(storageKey, '1');
@@ -361,19 +366,24 @@ export function useAppNotifications(params: {
         // ignore
       }
 
+      const reminderLabel = `${String(reminderHour).padStart(2, '0')}:${String(
+        reminderMinute
+      ).padStart(2, '0')}`;
+
       pushNotification({
-        title: 'Nhắc ghi nhật ký làm việc',
-        body: `Hôm nay bạn chưa ghi nhận giờ làm việc. Vui lòng cập nhật trước ${String(
-          lockHour
-        ).padStart(2, '0')}:${String(lockMinute).padStart(2, '0')}.`,
-        tag: `wl-reminder-${dateStr}`,
+        title: 'Nhắc nhở Tạo/Giao việc hôm nay',
+        body: `Đã đến ${reminderLabel} nhưng tài khoản của bạn chưa có Tạo/Giao việc nào trong ngày hôm nay (${dateStr}). Vui lòng Tạo/Giao việc trong ngày.`,
+        tag: `task-create-reminder-${dateStr}`,
       });
     };
 
-    checkReminder();
-    const timer = window.setInterval(checkReminder, 60000);
-    return () => window.clearInterval(timer);
-  }, [currentUser, config, workLogs, pushNotification]);
+    const initialTimer = window.setTimeout(checkReminder, 2500);
+    const timer = window.setInterval(checkReminder, 30000);
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(timer);
+    };
+  }, [currentUser, config, tasks, pushNotification]);
 
   const unreadCount = items.filter((it) => !it.read).length;
 

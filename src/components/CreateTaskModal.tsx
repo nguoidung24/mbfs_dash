@@ -3,6 +3,7 @@ import { PlusCircle, UserPlus, X } from 'lucide-react';
 import {
   PRIORITY_LABELS,
   Project,
+  SystemConfig,
   TaskPriority,
   UserProfile,
   WorkGroup,
@@ -13,7 +14,7 @@ import {
   isUserInGroup,
 } from '../lib/rbac';
 import { createNewTasks } from '../lib/firestoreService';
-import { getVietnamNowParts } from '../lib/time';
+import { formatDisplayDate, getVietnamNowParts } from '../lib/time';
 
 interface CreateTaskModalProps {
   isOpen: boolean;
@@ -22,6 +23,7 @@ interface CreateTaskModalProps {
   users: UserProfile[];
   groups: WorkGroup[];
   projects: Project[];
+  config?: SystemConfig | null;
   defaultProjectId?: string;
   existingTaskCount: number;
   onSaved: (msg: string) => void;
@@ -34,11 +36,13 @@ export function CreateTaskModal({
   users,
   groups,
   projects,
+  config = null,
   defaultProjectId = '',
   existingTaskCount,
   onSaved,
 }: CreateTaskModalProps) {
   const { dateStr: today } = getVietnamNowParts();
+  const allowPastDates = Boolean(config?.allowPastTaskDates);
   const canAssign = canAssignToOthers(currentUser, projects);
 
   const initialGroupId = currentUser.groupId || '';
@@ -69,6 +73,13 @@ export function CreateTaskModal({
   const [reviewerId, setReviewerId] = useState(
     initialMode === 'SELF' ? currentUser.managerId || currentUser.uid : currentUser.uid
   );
+  const [submitterId, setSubmitterId] = useState(() => {
+    const initialGroup = initialGroupId ? groups.find((g) => g.id === initialGroupId) : null;
+    if (initialGroup?.leaderId && users.some((u) => u.uid === initialGroup.leaderId && u.isActive)) {
+      return initialGroup.leaderId;
+    }
+    return '';
+  });
   const [priority, setPriority] = useState<TaskPriority>('TRUNG_BINH');
   const [startDate, setStartDate] = useState(today);
   const [dueDate, setDueDate] = useState(today);
@@ -95,6 +106,38 @@ export function CreateTaskModal({
     () => users.filter((u) => u.isActive),
     [users]
   );
+
+  const showSubmitterSelect =
+    mode === 'ASSIGN' && (Boolean(groupId) || assigneeIds.length > 1);
+
+  const submitterOptions = useMemo(() => {
+    const map = new Map<string, UserProfile>();
+    for (const uid of assigneeIds) {
+      const u = users.find((x) => x.uid === uid && x.isActive);
+      if (u) map.set(u.uid, u);
+    }
+    if (selectedGroup?.leaderId) {
+      const leader = users.find((x) => x.uid === selectedGroup.leaderId && x.isActive);
+      if (leader && !map.has(leader.uid)) {
+        map.set(leader.uid, leader);
+      }
+    }
+    return Array.from(map.values());
+  }, [assigneeIds, selectedGroup, users]);
+
+  const effectiveSubmitterId = useMemo(() => {
+    if (!showSubmitterSelect) return '';
+    if (submitterId && submitterOptions.some((u) => u.uid === submitterId)) {
+      return submitterId;
+    }
+    if (
+      selectedGroup?.leaderId &&
+      submitterOptions.some((u) => u.uid === selectedGroup.leaderId)
+    ) {
+      return selectedGroup.leaderId;
+    }
+    return submitterOptions[0]?.uid || '';
+  }, [showSubmitterSelect, submitterId, submitterOptions, selectedGroup]);
 
   if (!isOpen) return null;
 
@@ -131,9 +174,17 @@ export function CreateTaskModal({
     );
     if (mode === 'SELF') return;
     if (nextGroupId) {
-      setAssigneeIds(nextAssignable.map((u) => u.uid));
+      const nextIds = nextAssignable.map((u) => u.uid);
+      setAssigneeIds(nextIds);
+      const nextGroup = groups.find((g) => g.id === nextGroupId);
+      if (nextGroup?.leaderId && users.some((u) => u.uid === nextGroup.leaderId && u.isActive)) {
+        setSubmitterId(nextGroup.leaderId);
+      } else {
+        setSubmitterId(nextIds[0] || '');
+      }
     } else {
       setAssigneeIds([]);
+      setSubmitterId('');
     }
   }
 
@@ -173,6 +224,20 @@ export function CreateTaskModal({
       }
     }
 
+    const { dateStr: currentToday } = getVietnamNowParts();
+    if (!allowPastDates) {
+      if ((startDate && startDate < currentToday) || (dueDate && dueDate < currentToday)) {
+        setError(
+          'Không được chọn ngày trong quá khứ khi Tạo/Giao việc. Chỉ Trưởng phòng hoặc Quản trị hệ thống mới có thể bật "Đồng ý cho tạo việc trong quá khứ" trong mục Cấu hình & Lịch làm việc.'
+        );
+        return;
+      }
+    }
+    if (startDate && dueDate && dueDate < startDate) {
+      setError('Hạn hoàn thành không được nhỏ hơn ngày bắt đầu.');
+      return;
+    }
+
     setSaving(true);
     try {
       const result = await createNewTasks({
@@ -182,6 +247,7 @@ export function CreateTaskModal({
           projectId,
           groupId: finalGroupId,
           assigneeIds: finalAssignees,
+          submitterId: showSubmitterSelect ? effectiveSubmitterId : '',
           reviewerId:
             mode === 'SELF'
               ? currentUser.managerId || currentUser.uid
@@ -197,6 +263,7 @@ export function CreateTaskModal({
         groups,
         allUsers: users,
         existingTaskCount,
+        config,
       });
       onSaved(result.message);
       onClose();
@@ -405,6 +472,36 @@ export function CreateTaskModal({
             </div>
           )}
 
+          {showSubmitterSelect && (
+            <div className="p-3.5 rounded-lg bg-blue-50/70 border border-blue-200 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-xs font-semibold text-slate-800">
+                  Người phụ trách nộp kết quả <span className="text-red-600">*</span>
+                </label>
+                <span className="text-[11px] text-blue-800">
+                  Chỉ người này mới có thể bấm nộp công việc
+                </span>
+              </div>
+              <select
+                value={effectiveSubmitterId}
+                onChange={(e) => setSubmitterId(e.target.value)}
+                required
+                className="w-full px-3 py-2 text-sm bg-white border border-blue-300 rounded-lg focus:outline-none focus:border-blue-700"
+              >
+                {submitterOptions.length === 0 ? (
+                  <option value="">Chọn người thực hiện trước</option>
+                ) : (
+                  submitterOptions.map((u) => (
+                    <option key={u.uid} value={u.uid}>
+                      {u.fullName} ({u.employeeCode} · {u.title || 'Chuyên viên'})
+                      {selectedGroup?.leaderId === u.uid ? ' — Trưởng nhóm' : ''}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
@@ -457,29 +554,38 @@ export function CreateTaskModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Ngày bắt đầu
-              </label>
-              <input
-                type="date"
-                value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums focus:outline-none focus:border-blue-700"
-              />
+          <div className="space-y-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Ngày bắt đầu
+                </label>
+                <input
+                  type="date"
+                  min={allowPastDates ? undefined : today}
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums focus:outline-none focus:border-blue-700"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Hạn hoàn thành
+                </label>
+                <input
+                  type="date"
+                  min={allowPastDates ? undefined : today}
+                  value={dueDate}
+                  onChange={(e) => setDueDate(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums focus:outline-none focus:border-blue-700"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Hạn hoàn thành
-              </label>
-              <input
-                type="date"
-                value={dueDate}
-                onChange={(e) => setDueDate(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums focus:outline-none focus:border-blue-700"
-              />
-            </div>
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              {allowPastDates
+                ? 'Chế độ "Đồng ý cho tạo việc trong quá khứ" đang được bật — cho phép chọn ngày trước hôm nay.'
+                : `Chỉ được chọn từ hôm nay (${formatDisplayDate(today)}) trở đi. Khi sang ngày mới sẽ không tạo được việc cho ngày hôm trước trừ khi Trưởng phòng hoặc Quản trị hệ thống bật "Đồng ý cho tạo việc trong quá khứ" trong Cấu hình & Lịch làm việc.`}
+            </p>
           </div>
 
           <div>

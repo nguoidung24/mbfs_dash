@@ -9,7 +9,7 @@ import {
   UserProfile,
 } from '../types/domain';
 import { reviewTaskDecision, updateTaskProgressOrSubmit } from '../lib/firestoreService';
-import { canApproveTask } from '../lib/rbac';
+import { canApproveTask, canSubmitTask } from '../lib/rbac';
 import {
   filterTasksByDateRange,
   formatDisplayDate,
@@ -24,6 +24,7 @@ import { PriorityLabel } from './StatusText';
 interface KanbanBoardProps {
   tasks: TaskItem[];
   users: UserProfile[];
+  filterUsers?: UserProfile[];
   projects: Project[];
   currentUser: UserProfile;
   onSelectTask: (task: TaskItem) => void;
@@ -42,6 +43,7 @@ const MANUAL_KANBAN_TARGETS: EffectiveTaskStatus[] = [
 export function KanbanBoard({
   tasks,
   users,
+  filterUsers,
   projects,
   currentUser,
   onSelectTask,
@@ -135,6 +137,15 @@ export function KanbanBoard({
     }
 
     if (targetStatus === 'CHO_XAC_NHAN') {
+      if (!canSubmitTask(currentUser, task)) {
+        const submitterUid = task.submitterId || task.assigneeId;
+        const submitterName =
+          users.find((u) => u.uid === submitterUid)?.fullName || 'người phụ trách nộp';
+        setErrorBanner(
+          `Chỉ người phụ trách nộp (${submitterName}) mới có thể nộp công việc này.`
+        );
+        return;
+      }
       setPendingTransition({ task, targetStatus });
       setTransitionNote('');
       return;
@@ -241,7 +252,7 @@ export function KanbanBoard({
               className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-700"
             >
               <option value="ALL">Tất cả nhân sự</option>
-              {users.map((u) => (
+              {(filterUsers ?? users).map((u) => (
                 <option key={u.uid} value={u.uid}>
                   {u.fullName}
                 </option>
@@ -397,6 +408,9 @@ export function KanbanBoard({
                             {MANUAL_KANBAN_TARGETS.filter((st) => {
                               if (st === 'HOAN_THANH' || st === 'CHUA_HOAN_THANH') {
                                 return canApproveTask(currentUser, task);
+                              }
+                              if (st === 'CHO_XAC_NHAN') {
+                                return canSubmitTask(currentUser, task);
                               }
                               return true;
                             }).map((st) => (

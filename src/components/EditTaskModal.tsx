@@ -96,6 +96,7 @@ export function EditTaskModal({
   const [projectId, setProjectId] = useState(task.projectId || '');
   const [groupId, setGroupId] = useState(task.groupId || '');
   const [assigneeIds, setAssigneeIds] = useState<string[]>(initialAssigneeIds);
+  const [submitterId, setSubmitterId] = useState(task.submitterId || '');
   const [reviewerId, setReviewerId] = useState(task.reviewerId || currentUser.uid);
   const [priority, setPriority] = useState<TaskPriority>(task.priority || 'TRUNG_BINH');
   const [startDate, setStartDate] = useState(task.startDate || today);
@@ -144,6 +145,37 @@ export function EditTaskModal({
     () => users.filter((u) => u.isActive),
     [users]
   );
+
+  const showSubmitterSelect = Boolean(groupId) || assigneeIds.length > 1;
+
+  const submitterOptions = useMemo(() => {
+    const map = new Map<string, UserProfile>();
+    for (const uid of assigneeIds) {
+      const u = users.find((x) => x.uid === uid && x.isActive);
+      if (u) map.set(u.uid, u);
+    }
+    if (selectedGroup?.leaderId) {
+      const leader = users.find((x) => x.uid === selectedGroup.leaderId && x.isActive);
+      if (leader && !map.has(leader.uid)) {
+        map.set(leader.uid, leader);
+      }
+    }
+    return Array.from(map.values());
+  }, [assigneeIds, selectedGroup, users]);
+
+  const effectiveSubmitterId = useMemo(() => {
+    if (!showSubmitterSelect) return '';
+    if (submitterId && submitterOptions.some((u) => u.uid === submitterId)) {
+      return submitterId;
+    }
+    if (
+      selectedGroup?.leaderId &&
+      submitterOptions.some((u) => u.uid === selectedGroup.leaderId)
+    ) {
+      return selectedGroup.leaderId;
+    }
+    return submitterOptions[0]?.uid || '';
+  }, [showSubmitterSelect, submitterId, submitterOptions, selectedGroup]);
 
   const isCancelled = task.status === 'HUY';
   const isPendingCancel = task.status === 'HUY_CHO_XAC_NHAN';
@@ -244,6 +276,7 @@ export function EditTaskModal({
           projectId,
           groupId,
           assigneeIds: initialAssigneeIds,
+          submitterId: task.submitterId || '',
           reviewerId: reviewerId || task.reviewerId,
           priority,
           startDate,
@@ -308,6 +341,7 @@ export function EditTaskModal({
           projectId,
           groupId,
           assigneeIds,
+          submitterId: showSubmitterSelect ? effectiveSubmitterId : '',
           reviewerId: reviewerId || task.reviewerId,
           priority,
           startDate,
@@ -527,6 +561,32 @@ export function EditTaskModal({
               </div>
             )}
           </div>
+
+          {showSubmitterSelect && (
+            <div className="p-3.5 rounded-lg bg-blue-50/70 border border-blue-200 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-xs font-semibold text-slate-800">
+                  Người phụ trách nộp kết quả
+                </label>
+                <span className="text-[11px] text-blue-800">
+                  Chỉ người này mới có thể bấm nộp công việc
+                </span>
+              </div>
+              <select
+                value={effectiveSubmitterId}
+                disabled={isLockedOrCancelled || !canAssign}
+                onChange={(e) => setSubmitterId(e.target.value)}
+                className="w-full px-3 py-2 text-sm bg-white border border-blue-300 rounded-lg disabled:bg-slate-100 focus:outline-none focus:border-blue-700"
+              >
+                {submitterOptions.map((u) => (
+                  <option key={u.uid} value={u.uid}>
+                    {u.fullName} ({u.employeeCode} · {u.title || 'Chuyên viên'})
+                    {selectedGroup?.leaderId === u.uid ? ' — Trưởng nhóm' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>

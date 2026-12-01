@@ -123,6 +123,7 @@ export interface TaskItem {
   groupId: string;
   creatorId: string;
   assigneeId: string;
+  submitterId?: string;
   reviewerId: string;
   parentTaskId?: string;
   priority: TaskPriority;
@@ -214,6 +215,7 @@ export interface SystemConfig {
   workingWeekdays?: number[];
   holidays?: string[];
   extraWorkingDates?: string[];
+  allowPastTaskDates?: boolean;
   encryptedConfig?: string;
   departmentId?: string;
   updatedBy?: string;

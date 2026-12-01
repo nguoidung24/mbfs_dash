@@ -51,7 +51,9 @@ export function MyWorkspaceView({
   const myTasks = useMemo(
     () =>
       dateFilteredTasks.filter(
-        (t) => t.assigneeId === currentUser.uid && t.status !== 'HUY'
+        (t) =>
+          (t.assigneeId === currentUser.uid || t.submitterId === currentUser.uid) &&
+          t.status !== 'HUY'
       ),
     [dateFilteredTasks, currentUser.uid]
   );

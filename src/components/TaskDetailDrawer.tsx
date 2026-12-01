@@ -40,6 +40,7 @@ import {
   canCancelTask,
   canEditTaskMetadata,
   canReviewTask,
+  canSubmitTask,
 } from '../lib/rbac';
 import {
   formatDisplayDate,
@@ -154,6 +155,7 @@ export function TaskDetailDrawer({
 
   const creator = users.find((u) => u.uid === task.creatorId);
   const assignee = users.find((u) => u.uid === task.assigneeId);
+  const submitter = task.submitterId ? users.find((u) => u.uid === task.submitterId) : null;
   const reviewer = users.find((u) => u.uid === task.reviewerId);
   const project = task.projectId ? projects.find((p) => p.id === task.projectId) : null;
   const group = groups.find((g) => g.id === task.groupId);
@@ -164,6 +166,7 @@ export function TaskDetailDrawer({
 
   const statusDetail = getTaskStatusDetail(task, users);
   const isAssignee = task.assigneeId === currentUser.uid;
+  const canSubmit = canSubmitTask(currentUser, task);
   const canReview = canReviewTask(currentUser, task, projects, groups);
   const canApprove = canApproveTask(currentUser, task);
   const canEdit = canEditTaskMetadata(currentUser, task, projects, groups);
@@ -490,7 +493,7 @@ export function TaskDetailDrawer({
             {/* Action Buttons */}
             <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200">
               {!task.isLocked &&
-                isAssignee &&
+                canSubmit &&
                 task.status !== 'CHO_XAC_NHAN' &&
                 task.status !== 'HUY' &&
                 task.status !== 'HUY_CHO_XAC_NHAN' && (
@@ -506,6 +509,18 @@ export function TaskDetailDrawer({
                     <Send className="w-3.5 h-3.5" />
                     Nộp kết quả
                   </button>
+                )}
+
+              {!task.isLocked &&
+                isAssignee &&
+                !canSubmit &&
+                task.submitterId &&
+                task.status !== 'CHO_XAC_NHAN' &&
+                task.status !== 'HUY' &&
+                task.status !== 'HUY_CHO_XAC_NHAN' && (
+                  <span className="text-[11px] text-slate-500">
+                    Chỉ người phụ trách nộp ({submitter?.fullName || 'được chỉ định'}) mới có thể nộp công việc này
+                  </span>
                 )}
 
               {!task.isLocked && canReview && task.status === 'HUY_CHO_XAC_NHAN' && (
@@ -757,6 +772,14 @@ export function TaskDetailDrawer({
                     {assignee?.fullName || '—'}
                   </div>
                 </div>
+                {task.submitterId && (
+                  <div>
+                    <div className="text-slate-500">Người phụ trách nộp</div>
+                    <div className="font-medium text-blue-700 mt-0.5">
+                      {submitter?.fullName || '—'}
+                    </div>
+                  </div>
+                )}
                 <div>
                   <div className="text-slate-500">Người giao việc</div>
                   <div className="font-medium text-slate-900 mt-0.5">

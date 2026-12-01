@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { SystemConfig, UserProfile } from '../types/domain';
 import { saveWorkCalendarConfig } from '../lib/firestoreService';
-import { canConfigureWorkCalendar } from '../lib/rbac';
+import { canConfigureWorkCalendar, hasRole, isAdminUser } from '../lib/rbac';
 import {
   buildMonthCalendarGrid,
   DEFAULT_WORKING_WEEKDAYS,
@@ -38,6 +38,7 @@ export function WorkCalendarConfigPanel({
   onSaved,
 }: WorkCalendarConfigPanelProps) {
   const canEdit = canConfigureWorkCalendar(currentUser);
+  const canTogglePastTaskDates = isAdminUser(currentUser) || hasRole(currentUser, 'TRUONG_PHONG');
   const { dateStr: todayStr } = getVietnamNowParts();
   const [todayYear, todayMonth] = todayStr.split('-').map(Number);
 
@@ -50,6 +51,10 @@ export function WorkCalendarConfigPanel({
   const [extraWorkingDates, setExtraWorkingDates] = useState<string[]>(() =>
     [...(config?.extraWorkingDates || [])].sort()
   );
+  const [allowPastTaskDates, setAllowPastTaskDates] = useState<boolean>(() =>
+    Boolean(config?.allowPastTaskDates)
+  );
+  const [togglingPastDates, setTogglingPastDates] = useState(false);
 
   const [viewYear, setViewYear] = useState(todayYear);
   const [viewMonth0, setViewMonth0] = useState(todayMonth - 1);
@@ -62,6 +67,7 @@ export function WorkCalendarConfigPanel({
     setWorkingWeekdays(getNormalizedWorkingWeekdays(config));
     setHolidays([...(config?.holidays || [])].sort());
     setExtraWorkingDates([...(config?.extraWorkingDates || [])].sort());
+    setAllowPastTaskDates(Boolean(config?.allowPastTaskDates));
   }, [config]);
 
   const draftConfig: SystemConfig = useMemo(
@@ -75,8 +81,9 @@ export function WorkCalendarConfigPanel({
       workingWeekdays,
       holidays,
       extraWorkingDates,
+      allowPastTaskDates,
     }),
-    [config, workingWeekdays, holidays, extraWorkingDates]
+    [config, workingWeekdays, holidays, extraWorkingDates, allowPastTaskDates]
   );
 
   const calendarCells = useMemo(
@@ -147,6 +154,38 @@ export function WorkCalendarConfigPanel({
     }
   }
 
+  async function handleToggleAllowPastTaskDates(nextValue: boolean) {
+    if (!canTogglePastTaskDates || togglingPastDates) return;
+    setError('');
+    setAllowPastTaskDates(nextValue);
+    setTogglingPastDates(true);
+    try {
+      await saveWorkCalendarConfig({
+        workingWeekdays,
+        holidays,
+        extraWorkingDates,
+        allowPastTaskDates: nextValue,
+        actor: currentUser,
+        allUsers: users,
+      });
+      onNotify(
+        nextValue
+          ? 'Đã bật "Đồng ý cho tạo việc trong quá khứ".'
+          : 'Đã tắt chế độ tạo việc trong quá khứ.'
+      );
+      onSaved?.();
+    } catch (err) {
+      setAllowPastTaskDates(!nextValue);
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Không thể cập nhật tùy chọn tạo việc trong quá khứ.'
+      );
+    } finally {
+      setTogglingPastDates(false);
+    }
+  }
+
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
     if (!canEdit) return;
@@ -157,6 +196,7 @@ export function WorkCalendarConfigPanel({
         workingWeekdays,
         holidays,
         extraWorkingDates,
+        allowPastTaskDates: canTogglePastTaskDates ? allowPastTaskDates : undefined,
         actor: currentUser,
         allUsers: users,
       });
@@ -198,6 +238,32 @@ export function WorkCalendarConfigPanel({
           {error}
         </div>
       )}
+
+      {/* 0. Policy: Allow past dates when creating/assigning tasks */}
+      <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
+        <label
+          className={`flex items-start gap-3 ${
+            canTogglePastTaskDates ? 'cursor-pointer' : 'cursor-not-allowed opacity-75'
+          }`}
+        >
+          <input
+            type="checkbox"
+            checked={allowPastTaskDates}
+            disabled={!canTogglePastTaskDates || togglingPastDates}
+            onChange={(e) => handleToggleAllowPastTaskDates(e.target.checked)}
+            className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-700 disabled:cursor-not-allowed"
+          />
+          <div className="space-y-0.5">
+            <div className="text-xs font-semibold text-slate-900">
+              Đồng ý cho tạo việc trong quá khứ
+            </div>
+            <p className="text-[11px] text-slate-600 leading-relaxed">
+              Mặc định khi Tạo/Giao việc không được chọn ngày trong quá khứ và sang ngày hôm sau không tạo được việc cho ngày hôm trước. Chỉ{' '}
+              <strong>Trưởng phòng</strong> hoặc <strong>Quản trị hệ thống</strong> mới có quyền bật/tắt tùy chọn này.
+            </p>
+          </div>
+        </label>
+      </div>
 
       {/* 1. Working weekdays */}
       <div className="space-y-2.5">

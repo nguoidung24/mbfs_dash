@@ -78,6 +78,9 @@ import {
   canConfigureWorkCalendar,
   canManageGroups,
   canManageProjectMembers,
+  canSubmitTask,
+  hasRole,
+  isAdminUser,
   isUserInGroup,
 } from './rbac';
 import {
@@ -385,6 +388,7 @@ export async function decodeTaskDoc(
     cancelledDate?: string;
     estimatedHours?: number;
     labels?: string[];
+    submitterId?: string;
     assignmentPeriods?: TaskAssignmentPeriod[];
   } | null = null;
   if (typeof raw.encryptedTask === 'string' && spaceKey) {
@@ -399,6 +403,7 @@ export async function decodeTaskDoc(
       cancelledDate?: string;
       estimatedHours?: number;
       labels?: string[];
+      submitterId?: string;
       assignmentPeriods?: TaskAssignmentPeriod[];
     }>(spaceKey, raw.encryptedTask);
   }
@@ -429,6 +434,8 @@ export async function decodeTaskDoc(
       : Array.isArray(raw.labels)
       ? (raw.labels as string[])
       : [],
+    submitterId:
+      dec?.submitterId ?? (typeof raw.submitterId === 'string' ? raw.submitterId : ''),
     assignmentPeriods: Array.isArray(dec?.assignmentPeriods)
       ? dec.assignmentPeriods
       : Array.isArray(raw.assignmentPeriods)
@@ -641,6 +648,7 @@ export async function decodeSystemConfigDoc(
     workingWeekdays?: number[];
     holidays?: string[];
     extraWorkingDates?: string[];
+    allowPastTaskDates?: boolean;
   } | null = null;
   if (typeof raw.encryptedConfig === 'string' && spaceKey) {
     dec = await decryptJsonPayload<{
@@ -653,6 +661,7 @@ export async function decodeSystemConfigDoc(
       workingWeekdays?: number[];
       holidays?: string[];
       extraWorkingDates?: string[];
+      allowPastTaskDates?: boolean;
     }>(spaceKey, raw.encryptedConfig);
   }
   const rawTimezone =
@@ -706,6 +715,10 @@ export async function decodeSystemConfigDoc(
       : Array.isArray(raw.extraWorkingDates)
       ? (raw.extraWorkingDates as string[])
       : [],
+    allowPastTaskDates:
+      typeof dec?.allowPastTaskDates === 'boolean'
+        ? dec.allowPastTaskDates
+        : Boolean(raw.allowPastTaskDates),
   };
 }
 
@@ -877,6 +890,7 @@ async function ensureDefaultSystemConfig(spaceId: string, adminUid: string): Pro
       workingWeekdays: DEFAULT_WORKING_WEEKDAYS,
       holidays: [],
       extraWorkingDates: [],
+      allowPastTaskDates: false,
     });
     await setDoc(cfgRef, {
       lockHour: 0,
@@ -1542,6 +1556,7 @@ export interface CreateNewTasksInput {
   projectId: string;
   groupId: string;
   assigneeIds: string[];
+  submitterId?: string;
   reviewerId: string;
   priority: TaskPriority;
   startDate: string;
@@ -1563,6 +1578,7 @@ export async function buildEncryptedTaskFields(
     cancelledDate?: string;
     estimatedHours?: number;
     labels?: string[];
+    submitterId?: string;
     assignmentPeriods?: TaskAssignmentPeriod[];
   }
 ): Promise<{
@@ -1589,6 +1605,7 @@ export async function buildEncryptedTaskFields(
   const cleanCancelledDate = (fields.cancelledDate || '').trim().slice(0, 20);
   const cleanEstimatedHours = Math.min(10000, Math.max(0, Number(fields.estimatedHours) || 0));
   const cleanLabels = (fields.labels || []).slice(0, 10);
+  const cleanSubmitterId = (fields.submitterId || '').trim().slice(0, 128);
   const cleanPeriods = (fields.assignmentPeriods || []).slice(-30);
 
   const encryptedTask = await encryptJsonPayload(spaceKey, {
@@ -1602,6 +1619,7 @@ export async function buildEncryptedTaskFields(
     cancelledDate: cleanCancelledDate,
     estimatedHours: cleanEstimatedHours,
     labels: cleanLabels,
+    submitterId: cleanSubmitterId,
     assignmentPeriods: cleanPeriods,
   });
   return {
@@ -1627,12 +1645,41 @@ export async function createNewTasks(params: {
   groups?: WorkGroup[];
   allUsers: UserProfile[];
   existingTaskCount: number;
+  config?: SystemConfig | null;
 }): Promise<{ message: string }> {
-  const { input, actor, projects, groups = [], allUsers, existingTaskCount } = params;
+  const { input, actor, projects, groups = [], allUsers, existingTaskCount, config } = params;
   const { dateStr: today } = getVietnamNowParts();
   const cleanTitle = input.title.trim().slice(0, 200);
   if (!cleanTitle) {
     throw new Error('Vui lòng nhập tiêu đề công việc.');
+  }
+
+  let resolvedConfig = config ?? null;
+  if (!resolvedConfig) {
+    try {
+      const spaceId = getActiveSpaceId();
+      const cfgSnap = await getDocFromServer(doc(db, 'systemConfigs', getSystemConfigDocId()));
+      if (cfgSnap.exists()) {
+        const key = await getSpaceAesKey(spaceId);
+        resolvedConfig = await decodeSystemConfigDoc(cfgSnap.data() as Record<string, unknown>, key);
+      }
+    } catch {
+      resolvedConfig = null;
+    }
+  }
+
+  const allowPastTaskDates = Boolean(resolvedConfig?.allowPastTaskDates);
+  const cleanStartDate = (input.startDate || '').trim().slice(0, 20);
+  const cleanDueDate = (input.dueDate || '').trim().slice(0, 20);
+  if (!allowPastTaskDates) {
+    if ((cleanStartDate && cleanStartDate < today) || (cleanDueDate && cleanDueDate < today)) {
+      throw new Error(
+        'Không được chọn ngày trong quá khứ khi Tạo/Giao việc. Chỉ Trưởng phòng hoặc Quản trị hệ thống mới có thể bật "Đồng ý cho tạo việc trong quá khứ" trong mục Cấu hình & Lịch làm việc.'
+      );
+    }
+  }
+  if (cleanStartDate && cleanDueDate && cleanDueDate < cleanStartDate) {
+    throw new Error('Hạn hoàn thành không được nhỏ hơn ngày bắt đầu.');
   }
 
   const cleanProjectId = (input.projectId || '').trim().slice(0, 128);
@@ -1669,6 +1716,19 @@ export async function createNewTasks(params: {
   const prefix = rawPrefix || 'TX';
   let seq = Math.max(0, existingTaskCount) + 1;
 
+  const selectedGroup = cleanGroupId ? groups.find((g) => g.id === cleanGroupId) || null : null;
+  const requiresSubmitter = targetAssignees.length > 1 || Boolean(cleanGroupId);
+  const submitterCandidate = (input.submitterId || '').trim();
+  const defaultSubmitter =
+    selectedGroup && isActiveUid(selectedGroup.leaderId)
+      ? selectedGroup.leaderId
+      : targetAssignees[0];
+  const cleanSubmitterId = requiresSubmitter
+    ? isActiveUid(submitterCandidate)
+      ? submitterCandidate
+      : defaultSubmitter
+    : '';
+
   if (targetAssignees.length > 1) {
     const parentId = makeId('tsk');
     const parentCode = `${prefix}-${String(seq).padStart(2, '0')}`.slice(0, 32);
@@ -1685,9 +1745,14 @@ export async function createNewTasks(params: {
       groupId: cleanGroupId,
       project: selectedProject,
       allUsers,
+      extraIds: cleanSubmitterId ? [cleanSubmitterId] : [],
     });
     const mergedParticipants = Array.from(
-      new Set([...parentParticipants, ...targetAssignees])
+      new Set([
+        ...parentParticipants,
+        ...targetAssignees,
+        ...(cleanSubmitterId ? [cleanSubmitterId] : []),
+      ])
     ).slice(0, 50);
 
     try {
@@ -1701,6 +1766,7 @@ export async function createNewTasks(params: {
         dueDate: input.dueDate.slice(0, 20),
         estimatedHours: cleanEstimatedHours,
         labels: input.labels.slice(0, 10),
+        submitterId: cleanSubmitterId,
         assignmentPeriods: [{ userId: actor.uid, fromDate: (input.startDate || today).slice(0, 20) }],
       });
       batch.set(doc(db, 'tasks', parentId), {
@@ -1736,6 +1802,7 @@ export async function createNewTasks(params: {
           groupId: childGroupId,
           project: selectedProject,
           allUsers,
+          extraIds: cleanSubmitterId ? [cleanSubmitterId] : [],
         });
         const childEncrypted = await buildEncryptedTaskFields(spaceKey, {
           code: childCode,
@@ -1745,6 +1812,7 @@ export async function createNewTasks(params: {
           dueDate: input.dueDate.slice(0, 20),
           estimatedHours: cleanEstimatedHours,
           labels: input.labels.slice(0, 10),
+          submitterId: cleanSubmitterId,
           assignmentPeriods: [{ userId: assigneeId, fromDate: (input.startDate || today).slice(0, 20) }],
         });
 
@@ -1802,6 +1870,7 @@ export async function createNewTasks(params: {
     groupId: cleanGroupId,
     project: selectedProject,
     allUsers,
+    extraIds: cleanSubmitterId ? [cleanSubmitterId] : [],
   });
 
   try {
@@ -1814,6 +1883,7 @@ export async function createNewTasks(params: {
       dueDate: input.dueDate.slice(0, 20),
       estimatedHours: cleanEstimatedHours,
       labels: input.labels.slice(0, 10),
+      submitterId: cleanSubmitterId,
       assignmentPeriods: [{ userId: assigneeId, fromDate: (input.startDate || today).slice(0, 20) }],
     });
     await setDoc(doc(db, 'tasks', taskId), {
@@ -1856,6 +1926,7 @@ export interface UpdateExistingTaskInput {
   projectId: string;
   groupId: string;
   assigneeIds: string[];
+  submitterId?: string;
   reviewerId: string;
   priority: TaskPriority;
   startDate: string;
@@ -1966,6 +2037,7 @@ export async function updateExistingTask(params: {
         cancelledDate: today,
         estimatedHours: existingTask.estimatedHours,
         labels: existingTask.labels,
+        submitterId: existingTask.submitterId,
         assignmentPeriods: existingTask.assignmentPeriods,
       });
       batch.update(doc(db, 'tasks', existingTask.id), {
@@ -1987,6 +2059,7 @@ export async function updateExistingTask(params: {
             cancelledDate: today,
             estimatedHours: child.estimatedHours,
             labels: child.labels,
+            submitterId: child.submitterId,
             assignmentPeriods: child.assignmentPeriods,
           });
           batch.update(doc(db, 'tasks', child.id), {
@@ -2043,6 +2116,21 @@ export async function updateExistingTask(params: {
   const newDueDate =
     input.dueDate && input.dueDate >= today ? input.dueDate : input.dueDate || today;
 
+  const isActiveUid = (uid: string | undefined): uid is string =>
+    Boolean(uid && allUsers.some((u) => u.uid === uid && u.isActive));
+  const selectedGroup = input.groupId ? groups.find((g) => g.id === input.groupId) || null : null;
+  const requiresSubmitter = targetAssignees.length > 1 || Boolean(input.groupId);
+  const submitterCandidate = (input.submitterId ?? existingTask.submitterId ?? '').trim();
+  const defaultSubmitter =
+    selectedGroup && isActiveUid(selectedGroup.leaderId)
+      ? selectedGroup.leaderId
+      : targetAssignees[0];
+  const effectiveSubmitterId = requiresSubmitter
+    ? isActiveUid(submitterCandidate)
+      ? submitterCandidate
+      : defaultSubmitter
+    : '';
+
   // Case A: Task already has linked child tasks
   if (childTasks.length > 0) {
     const coordinatorParent = isCoordinatorParentTask(existingTask, childTasks);
@@ -2097,6 +2185,7 @@ export async function updateExistingTask(params: {
       const allInvolvedIds = new Set<string>([
         existingTask.creatorId,
         effectiveReviewer,
+        ...(effectiveSubmitterId ? [effectiveSubmitterId] : []),
         ...existingTask.participantIds,
         ...targetAssignees,
       ]);
@@ -2111,7 +2200,10 @@ export async function updateExistingTask(params: {
           groupId: input.groupId || child.groupId,
           project: selectedProject,
           allUsers,
-          extraIds: child.assignmentPeriods?.map((p) => p.userId),
+          extraIds: [
+            ...(effectiveSubmitterId ? [effectiveSubmitterId] : []),
+            ...(child.assignmentPeriods?.map((p) => p.userId) || []),
+          ],
         });
         childPart.forEach((id) => allInvolvedIds.add(id));
         const childEncrypted = await buildEncryptedTaskFields(spaceKey, {
@@ -2125,6 +2217,7 @@ export async function updateExistingTask(params: {
           cancelledDate: child.cancelledDate,
           estimatedHours: Number(input.estimatedHours) || 0,
           labels: input.labels.slice(0, 10),
+          submitterId: effectiveSubmitterId,
           assignmentPeriods: child.assignmentPeriods,
         });
         batch.update(doc(db, 'tasks', child.id), {
@@ -2162,6 +2255,7 @@ export async function updateExistingTask(params: {
           cancelledDate: today,
           estimatedHours: removedChild.estimatedHours,
           labels: removedChild.labels,
+          submitterId: removedChild.submitterId,
           assignmentPeriods: closedPeriods,
         });
         batch.update(doc(db, 'tasks', removedChild.id), {
@@ -2186,6 +2280,7 @@ export async function updateExistingTask(params: {
           groupId: input.groupId || u?.groupId || '',
           project: selectedProject,
           allUsers,
+          extraIds: effectiveSubmitterId ? [effectiveSubmitterId] : [],
         });
         childPart.forEach((id) => allInvolvedIds.add(id));
         const addedEncrypted = await buildEncryptedTaskFields(spaceKey, {
@@ -2196,6 +2291,7 @@ export async function updateExistingTask(params: {
           dueDate: newDueDate,
           estimatedHours: Number(input.estimatedHours) || 0,
           labels: input.labels.slice(0, 10),
+          submitterId: effectiveSubmitterId,
           assignmentPeriods: [{ userId: addedUid, fromDate: today }],
         });
         batch.set(doc(db, 'tasks', childId), {
@@ -2261,6 +2357,7 @@ export async function updateExistingTask(params: {
         cancelledDate: parentCancelledDate,
         estimatedHours: Number(input.estimatedHours) || 0,
         labels: input.labels.slice(0, 10),
+        submitterId: effectiveSubmitterId,
         assignmentPeriods: nextParentPeriods,
       });
 
@@ -2352,7 +2449,11 @@ export async function updateExistingTask(params: {
       groupId: input.groupId,
       project: selectedProject,
       allUsers,
-      extraIds: [oldAssigneeId, ...nextPeriods.map((p) => p.userId)],
+      extraIds: [
+        oldAssigneeId,
+        ...(effectiveSubmitterId ? [effectiveSubmitterId] : []),
+        ...nextPeriods.map((p) => p.userId),
+      ],
     });
 
     try {
@@ -2368,6 +2469,7 @@ export async function updateExistingTask(params: {
         cancelledDate: existingTask.cancelledDate,
         estimatedHours: Number(input.estimatedHours) || 0,
         labels: input.labels.slice(0, 10),
+        submitterId: effectiveSubmitterId,
         assignmentPeriods: nextPeriods,
       });
       await updateDoc(doc(db, 'tasks', existingTask.id), {
@@ -2429,7 +2531,12 @@ export async function updateExistingTask(params: {
     groupId: input.groupId,
     project: selectedProject,
     allUsers,
-    extraIds: [oldAssigneeId, ...targetAssignees, ...nextPeriods.map((p) => p.userId)],
+    extraIds: [
+      oldAssigneeId,
+      ...targetAssignees,
+      ...(effectiveSubmitterId ? [effectiveSubmitterId] : []),
+      ...nextPeriods.map((p) => p.userId),
+    ],
   });
 
   try {
@@ -2446,6 +2553,7 @@ export async function updateExistingTask(params: {
       cancelledDate: existingTask.cancelledDate,
       estimatedHours: Number(input.estimatedHours) || 0,
       labels: input.labels.slice(0, 10),
+      submitterId: effectiveSubmitterId,
       assignmentPeriods: nextPeriods,
     });
     batch.update(doc(db, 'tasks', existingTask.id), {
@@ -2479,6 +2587,7 @@ export async function updateExistingTask(params: {
         groupId: input.groupId || addedUser?.groupId || '',
         project: selectedProject,
         allUsers,
+        extraIds: effectiveSubmitterId ? [effectiveSubmitterId] : [],
       });
       const childEncrypted = await buildEncryptedTaskFields(spaceKey, {
         code: childCode,
@@ -2488,6 +2597,7 @@ export async function updateExistingTask(params: {
         dueDate: newDueDate,
         estimatedHours: Number(input.estimatedHours) || 0,
         labels: input.labels.slice(0, 10),
+        submitterId: effectiveSubmitterId,
         assignmentPeriods: [{ userId: addedUid, fromDate: today }],
       });
       batch.set(doc(db, 'tasks', childId), {
@@ -2548,6 +2658,12 @@ export async function updateTaskProgressOrSubmit(params: {
   const isSubmitting = nextStatus === 'CHO_XAC_NHAN';
   const isRequestingCancel = nextStatus === 'HUY_CHO_XAC_NHAN';
 
+  if (isSubmitting && !canSubmitTask(actor, task)) {
+    throw new Error(
+      'Chỉ người phụ trách nộp kết quả được chỉ định mới có thể nộp công việc này.'
+    );
+  }
+
   try {
     const spaceKey = await getOrInitSpaceAesKey(getActiveSpaceId());
     if (isRequestingCancel) {
@@ -2566,6 +2682,7 @@ export async function updateTaskProgressOrSubmit(params: {
         cancelledDate: task.cancelledDate,
         estimatedHours: task.estimatedHours,
         labels: task.labels,
+        submitterId: task.submitterId,
         assignmentPeriods: task.assignmentPeriods,
       });
       await updateDoc(doc(db, 'tasks', task.id), {
@@ -2597,6 +2714,7 @@ export async function updateTaskProgressOrSubmit(params: {
       cancelledDate: task.cancelledDate,
       estimatedHours: task.estimatedHours,
       labels: task.labels,
+      submitterId: task.submitterId,
       assignmentPeriods: task.assignmentPeriods,
     });
     await updateDoc(doc(db, 'tasks', task.id), {
@@ -2661,6 +2779,7 @@ export async function reviewTaskDecision(params: {
         cancelledDate: task.cancelledDate,
         estimatedHours: task.estimatedHours,
         labels: task.labels,
+        submitterId: task.submitterId,
         assignmentPeriods: task.assignmentPeriods,
       });
       await updateDoc(doc(db, 'tasks', task.id), {
@@ -2696,6 +2815,7 @@ export async function reviewTaskDecision(params: {
         cancelledDate: task.cancelledDate,
         estimatedHours: task.estimatedHours,
         labels: task.labels,
+        submitterId: task.submitterId,
         assignmentPeriods: task.assignmentPeriods,
       });
       await updateDoc(doc(db, 'tasks', task.id), {
@@ -2729,6 +2849,7 @@ export async function reviewTaskDecision(params: {
         cancelledDate: task.cancelledDate,
         estimatedHours: task.estimatedHours,
         labels: task.labels,
+        submitterId: task.submitterId,
         assignmentPeriods: task.assignmentPeriods,
       });
       await updateDoc(doc(db, 'tasks', task.id), {
@@ -2762,6 +2883,7 @@ export async function reviewTaskDecision(params: {
         cancelledDate: task.cancelledDate,
         estimatedHours: task.estimatedHours,
         labels: task.labels,
+        submitterId: task.submitterId,
         assignmentPeriods: task.assignmentPeriods,
       });
       await updateDoc(doc(db, 'tasks', task.id), {
@@ -2795,6 +2917,7 @@ export async function reviewTaskDecision(params: {
         cancelledDate: cancelDate,
         estimatedHours: task.estimatedHours,
         labels: task.labels,
+        submitterId: task.submitterId,
         assignmentPeriods: task.assignmentPeriods,
       });
       await updateDoc(doc(db, 'tasks', task.id), {
@@ -2849,6 +2972,7 @@ export async function batchApproveTasks(tasks: TaskItem[], actor: UserProfile): 
         cancelledDate: t.cancelledDate,
         estimatedHours: t.estimatedHours,
         labels: t.labels,
+        submitterId: t.submitterId,
         assignmentPeriods: t.assignmentPeriods,
       });
       batch.update(doc(db, 'tasks', t.id), {
@@ -4186,6 +4310,7 @@ export async function saveSystemConfigByAdmin(params: {
       workingWeekdays: calendar.workingWeekdays,
       holidays: calendar.holidays,
       extraWorkingDates: calendar.extraWorkingDates,
+      allowPastTaskDates: Boolean(config.allowPastTaskDates),
     });
     await setDoc(doc(db, 'systemConfigs', cfgId), {
       lockHour: 0,
@@ -4219,6 +4344,7 @@ export async function saveWorkCalendarConfig(params: {
   workingWeekdays: number[];
   holidays: string[];
   extraWorkingDates: string[];
+  allowPastTaskDates?: boolean;
   actor: UserProfile;
   allUsers: UserProfile[];
 }): Promise<void> {
@@ -4243,6 +4369,22 @@ export async function saveWorkCalendarConfig(params: {
       ? await decodeSystemConfigDoc(snap.data() as Record<string, unknown>, spaceKey)
       : null;
 
+    const existingAllowPast = Boolean(existingCfg?.allowPastTaskDates);
+    const requestedAllowPast =
+      typeof params.allowPastTaskDates === 'boolean'
+        ? params.allowPastTaskDates
+        : existingAllowPast;
+    if (
+      typeof params.allowPastTaskDates === 'boolean' &&
+      params.allowPastTaskDates !== existingAllowPast &&
+      !isAdminUser(actor) &&
+      !hasRole(actor, 'TRUONG_PHONG')
+    ) {
+      throw new Error(
+        'Chỉ Trưởng phòng hoặc Quản trị hệ thống mới được thay đổi quyền "Đồng ý cho tạo việc trong quá khứ".'
+      );
+    }
+
     const lockHour = existingCfg?.lockHour ?? 23;
     const lockMinute = existingCfg?.lockMinute ?? 59;
     const reminderHour = existingCfg?.reminderHour ?? 17;
@@ -4263,6 +4405,7 @@ export async function saveWorkCalendarConfig(params: {
       workingWeekdays: calendar.workingWeekdays,
       holidays: calendar.holidays,
       extraWorkingDates: calendar.extraWorkingDates,
+      allowPastTaskDates: requestedAllowPast,
     });
 
     await setDoc(cfgRef, {
@@ -4291,7 +4434,7 @@ export async function saveWorkCalendarConfig(params: {
       action: 'Cập nhật lịch ngày làm việc & ngày nghỉ',
       targetType: 'systemConfig',
       targetId: cfgId,
-      detail: `Ngày làm việc trong tuần: ${weekdayText} · ${calendar.holidays.length} ngày nghỉ riêng · ${calendar.extraWorkingDates.length} ngày làm bù`,
+      detail: `Ngày làm việc trong tuần: ${weekdayText} · ${calendar.holidays.length} ngày nghỉ riêng · ${calendar.extraWorkingDates.length} ngày làm bù · Tạo việc quá khứ: ${requestedAllowPast ? 'Cho phép' : 'Không cho phép'}`,
       allUsers,
     });
   } catch (error) {
@@ -4913,6 +5056,7 @@ export async function encryptAllExistingDataByAdmin(
           cancelledDate: dec.cancelledDate,
           estimatedHours: dec.estimatedHours,
           labels: dec.labels,
+          submitterId: dec.submitterId,
           assignmentPeriods: dec.assignmentPeriods,
         });
         ops.push((b) =>

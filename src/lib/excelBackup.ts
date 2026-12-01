@@ -259,6 +259,7 @@ export async function exportDatabaseToExcel(actor: UserProfile): Promise<void> {
       groupId: t.groupId || '',
       creatorId: t.creatorId,
       assigneeId: t.assigneeId,
+      submitterId: t.submitterId || '',
       reviewerId: t.reviewerId,
       parentTaskId: t.parentTaskId || '',
       priority: t.priority,
@@ -370,6 +371,7 @@ export async function exportDatabaseToExcel(actor: UserProfile): Promise<void> {
             workingWeekdays: (cfgData.workingWeekdays ?? DEFAULT_WORKING_WEEKDAYS).join(', '),
             holidays: (cfgData.holidays || []).join(', '),
             extraWorkingDates: (cfgData.extraWorkingDates || []).join(', '),
+            allowPastTaskDates: Boolean(cfgData.allowPastTaskDates),
           },
         ]
       : [];
@@ -437,6 +439,7 @@ export async function exportDatabaseToExcel(actor: UserProfile): Promise<void> {
       'groupId',
       'creatorId',
       'assigneeId',
+      'submitterId',
       'reviewerId',
       'parentTaskId',
       'priority',
@@ -499,6 +502,7 @@ export async function exportDatabaseToExcel(actor: UserProfile): Promise<void> {
       'workingWeekdays',
       'holidays',
       'extraWorkingDates',
+      'allowPastTaskDates',
     ]);
     appendSheet('NhatKyHeThong', auditRows, [
       'id',
@@ -987,6 +991,8 @@ export async function importDatabaseFromExcel(
     const creatorId = activeUserIds.has(mappedCreator) ? mappedCreator : actor.uid;
     const rawAssignee = str(row.assigneeId, 128);
     const assigneeId = rawAssignee ? resolveImportedUserId(rawAssignee) : creatorId;
+    const rawSubmitter = str(row.submitterId, 128);
+    const submitterId = rawSubmitter ? resolveImportedUserId(rawSubmitter) : '';
     const rawReviewer = str(row.reviewerId, 128);
     const reviewerId = rawReviewer ? resolveImportedUserId(rawReviewer) : creatorId;
     const rawParentTask = str(row.parentTaskId, 64);
@@ -1019,6 +1025,7 @@ export async function importDatabaseFromExcel(
       new Set([
         creatorId,
         assigneeId,
+        ...(submitterId ? [submitterId] : []),
         reviewerId,
         actor.uid,
         ...splitList(row.participantIds).map((u) => resolveImportedUserId(u)),
@@ -1036,6 +1043,7 @@ export async function importDatabaseFromExcel(
       cancelledDate,
       estimatedHours,
       labels,
+      submitterId,
       assignmentPeriods: existing?.assignmentPeriods || [
         { userId: assigneeId, fromDate: startDate || todayStr },
       ],
@@ -1336,6 +1344,7 @@ export async function importDatabaseFromExcel(
     const defaultLabels = splitList(c.defaultLabels).slice(0, 30);
     const holidays = splitList(c.holidays).slice(0, 120);
     const extraWorkingDates = splitList(c.extraWorkingDates).slice(0, 120);
+    const allowPastTaskDates = parseBool(c.allowPastTaskDates, false);
     const encryptedConfig = await encryptJsonPayload(spaceKey, {
       lockHour,
       lockMinute,
@@ -1346,6 +1355,7 @@ export async function importDatabaseFromExcel(
       workingWeekdays,
       holidays,
       extraWorkingDates,
+      allowPastTaskDates,
     });
     const cfgOps: Array<(b: WriteBatch) => void> = [
       (b) =>
