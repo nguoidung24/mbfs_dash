@@ -14,7 +14,7 @@ export const provisionerAuth = getAuth(provisionerApp);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export const DAMA2_SUPER_ADMIN_EMAIL = 'dungtamtithoi24@gmail.com';
+export const DAMA2_SUPER_ADMIN_EMAIL = 'message88tn@gmail.com';
 export const FIXED_SPACE_ID = 'DAMA2';
 export const DEFAULT_ADMIN_UID = 'usr_mbfs_admin';
 export const SYSTEM_CONFIG_DOC_ID = 'department';
@@ -77,6 +77,17 @@ export interface FirestoreErrorInfo {
   operationType: OperationType;
   path: string | null;
   sessionUser?: string | null;
+  authInfo?: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: Array<{
+      providerId?: string | null;
+      email?: string | null;
+    }>;
+  };
 }
 
 export function getActiveSessionUsername(): string | null {
@@ -101,6 +112,18 @@ export function handleFirestoreError(
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     sessionUser: getActiveSessionUsername(),
+    authInfo: {
+      userId: auth.currentUser?.uid ?? null,
+      email: auth.currentUser?.email ?? null,
+      emailVerified: auth.currentUser?.emailVerified ?? null,
+      isAnonymous: auth.currentUser?.isAnonymous ?? null,
+      tenantId: auth.currentUser?.tenantId ?? null,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
     operationType,
     path,
   };

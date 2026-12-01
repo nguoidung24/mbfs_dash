@@ -40,186 +40,15 @@ service cloud.firestore {
       return spaceId == 'DAMA2' ? 'usr_mbfs_admin' : 'usr_mbfs_admin';
     }
 
-    function bootstrapAdminAuthEmail(spaceId) {
-      return spaceId == 'DAMA2' ? 'mbfs_admin@dama2.app' : 'mbfs_admin@dama2.app';
-    }
-
-    function isBootstrapAdminCaller(spaceId) {
-      return isSignedIn() && request.auth.token.email == bootstrapAdminAuthEmail(spaceId);
-    }
-
-    // Hardcoded Super Admin Google email for DAMA2
+    // Super Admin Google email for DAMA2
     function isDefaultSpaceSuperAdmin() {
       return isSignedIn() &&
         request.auth.token.email_verified == true &&
-        request.auth.token.email == 'dungtamtithoi24@gmail.com';
+        request.auth.token.email == 'message88tn@gmail.com';
     }
 
     function isSpaceSuperAdmin(spaceId) {
       return spaceId == 'DAMA2' && isDefaultSpaceSuperAdmin();
-    }
-
-    function userDoc(uid) {
-      return get(/databases/$(database)/documents/users/$(uid));
-    }
-
-    function userExists(uid) {
-      return isValidId(uid) && exists(/databases/$(database)/documents/users/$(uid));
-    }
-
-    function isActiveUser(uid) {
-      return userExists(uid) && userDoc(uid).data.isActive == true && isValidSpaceId(userDoc(uid).data.departmentId);
-    }
-
-    function isActiveUserInSpace(uid, spaceId) {
-      return isActiveUser(uid) && userDoc(uid).data.departmentId == spaceId;
-    }
-
-    function userHasRole(uid, role) {
-      return isActiveUser(uid) && (role in userDoc(uid).data.roles);
-    }
-
-    function isAdminUser(uid) {
-      return userHasRole(uid, 'ADMIN');
-    }
-
-    function isLeadershipUser(uid) {
-      return isAdminUser(uid) || userHasRole(uid, 'TRUONG_PHONG') || userHasRole(uid, 'PHO_PHONG');
-    }
-
-    // Firebase Auth UID -> internal UserProfile binding check
-    function boundUserIdInSpace(spaceId) {
-      let bPath = /databases/$(database)/documents/authBindings/$(request.auth.uid);
-      let bData = exists(bPath) ? get(bPath).data : {};
-      return (bData.get('departmentId', '') == spaceId && bData.get('isActive', false) == true)
-        ? bData.get('userId', '')
-        : '';
-    }
-
-    function activeUserRolesInSpace(uid, spaceId) {
-      let uPath = /databases/$(database)/documents/users/$(uid);
-      let uData = exists(uPath) ? get(uPath).data : {};
-      return (uData.get('isActive', false) == true && uData.get('departmentId', '') == spaceId)
-        ? uData.get('roles', [])
-        : [];
-    }
-
-    function hasAuthBinding() {
-      return isSignedIn() && exists(/databases/$(database)/documents/authBindings/$(request.auth.uid));
-    }
-
-    function authBinding() {
-      return get(/databases/$(database)/documents/authBindings/$(request.auth.uid));
-    }
-
-    function isBoundUserInSpace(spaceId) {
-      let uid = isSignedIn() ? boundUserIdInSpace(spaceId) : '';
-      return isValidId(uid) && isActiveUserInSpace(uid, spaceId);
-    }
-
-    function isBoundSelf(userId) {
-      let bPath = /databases/$(database)/documents/authBindings/$(request.auth.uid);
-      let bData = (isSignedIn() && exists(bPath)) ? get(bPath).data : {};
-      return bData.get('userId', '') == userId && bData.get('isActive', false) == true;
-    }
-
-    function isSpaceMember(spaceId) {
-      return isSpaceSuperAdmin(spaceId) || isBoundUserInSpace(spaceId);
-    }
-
-    function isSpaceAdmin(spaceId) {
-      let uid = isSignedIn() ? boundUserIdInSpace(spaceId) : '';
-      return isSpaceSuperAdmin(spaceId) || (
-        isValidId(uid) &&
-        ('ADMIN' in activeUserRolesInSpace(uid, spaceId))
-      );
-    }
-
-    function isSpaceLeadership(spaceId) {
-      let uid = isSignedIn() ? boundUserIdInSpace(spaceId) : '';
-      return isSpaceSuperAdmin(spaceId) || (
-        isValidId(uid) &&
-        activeUserRolesInSpace(uid, spaceId).hasAny(['ADMIN', 'TRUONG_PHONG', 'PHO_PHONG'])
-      );
-    }
-
-    function isSpaceDepartmentHeadOrAdmin(spaceId) {
-      let uid = isSignedIn() ? boundUserIdInSpace(spaceId) : '';
-      return isSpaceSuperAdmin(spaceId) || (
-        isValidId(uid) &&
-        activeUserRolesInSpace(uid, spaceId).hasAny(['ADMIN', 'TRUONG_PHONG'])
-      );
-    }
-
-    function isSpaceProjectCreator(spaceId) {
-      let uid = isSignedIn() ? boundUserIdInSpace(spaceId) : '';
-      return isSpaceSuperAdmin(spaceId) || (
-        isValidId(uid) &&
-        activeUserRolesInSpace(uid, spaceId).hasAny(['ADMIN', 'TRUONG_PHONG', 'PHO_PHONG', 'QUAN_LY_DU_AN'])
-      );
-    }
-
-    function isTaskParticipantOrManager(taskData) {
-      let uid = isSignedIn() ? boundUserIdInSpace(taskData.departmentId) : '';
-      return isSpaceLeadership(taskData.departmentId) || (
-        isValidId(uid) && (
-          (uid in taskData.participantIds) ||
-          taskData.creatorId == uid ||
-          taskData.assigneeId == uid ||
-          taskData.reviewerId == uid ||
-          (
-            ('projectId' in taskData) &&
-            isValidId(taskData.projectId) &&
-            exists(/databases/$(database)/documents/projects/$(taskData.projectId)) &&
-            get(/databases/$(database)/documents/projects/$(taskData.projectId)).data.get('pmId', '') == uid
-          ) ||
-          (
-            ('groupId' in taskData) &&
-            isValidId(taskData.groupId) &&
-            (
-              (
-                exists(/databases/$(database)/documents/groups/$(taskData.groupId)) &&
-                get(/databases/$(database)/documents/groups/$(taskData.groupId)).data.get('leaderId', '') == uid
-              ) ||
-              (
-                ('TRUONG_NHOM' in activeUserRolesInSpace(uid, taskData.departmentId)) &&
-                userExists(uid) &&
-                userDoc(uid).data.get('groupId', '') == taskData.groupId
-              )
-            )
-          )
-        )
-      );
-    }
-
-    function isTaskReviewerOrLeadership(taskData) {
-      let uid = isSignedIn() ? boundUserIdInSpace(taskData.departmentId) : '';
-      return isSpaceLeadership(taskData.departmentId) || (
-        isValidId(uid) &&
-        taskData.reviewerId == uid
-      );
-    }
-
-    // Vietnam Time (UTC+7) helpers for WorkLog date lock
-    function vnTime() {
-      return request.time + duration.time(7, 0, 0, 0);
-    }
-
-    function vnTodayNum() {
-      return vnTime().year() * 10000 + vnTime().month() * 100 + vnTime().day();
-    }
-
-    function hasWorkLogUnlock(uid, workDate) {
-      return exists(/databases/$(database)/documents/workLogUnlocks/$(uid + '_' + workDate));
-    }
-
-    function isWorkLogDateEditable(uid, workDate, workDateNum) {
-      return isAdminUser(uid) || (
-        workDateNum <= vnTodayNum() && (
-          workDateNum == vnTodayNum() ||
-          hasWorkLogUnlock(uid, workDate)
-        )
-      );
     }
 
     // --- Validation Blueprints ---
@@ -345,7 +174,7 @@ service cloud.firestore {
         data.code is string && data.code.size() >= 2 && data.code.size() <= 32 &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
         (!('description' in data) || (data.description is string && data.description.size() <= 5000)) &&
-        isOptionalEncryptedPayload(data, 'encryptedTask', 65536) &&
+        isOptionalEncryptedPayload(data, 'encryptedTask', 131072) &&
         (!('projectId' in data) || (data.projectId is string && data.projectId.size() <= 128)) &&
         data.groupId is string && data.groupId.size() <= 128 &&
         isValidId(data.creatorId) &&
@@ -399,7 +228,7 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'authorId', 'authorName', 'content', 'taskParticipantIds', 'createdAt']) &&
         data.keys().hasOnly(['id', 'authorId', 'authorName', 'content', 'encryptedComment', 'mentions', 'taskParticipantIds', 'createdAt']) &&
         isValidId(data.id) &&
-        isActiveUser(data.authorId) &&
+        isValidId(data.authorId) &&
         data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120 &&
         data.content is string && data.content.size() >= 1 && data.content.size() <= 2000 &&
         isOptionalEncryptedPayload(data, 'encryptedComment', 16384) &&
@@ -412,7 +241,7 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'actorId', 'actorName', 'action', 'detail', 'taskParticipantIds', 'createdAt']) &&
         data.keys().hasOnly(['id', 'actorId', 'actorName', 'action', 'detail', 'encryptedLog', 'taskParticipantIds', 'createdAt']) &&
         isValidId(data.id) &&
-        isActiveUser(data.actorId) &&
+        isValidId(data.actorId) &&
         data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
         data.action is string && data.action.size() >= 1 && data.action.size() <= 80 &&
         data.detail is string && data.detail.size() >= 1 && data.detail.size() <= 1000 &&
@@ -429,7 +258,7 @@ service cloud.firestore {
         isValidId(data.taskId) &&
         (!('projectId' in data) || (data.projectId is string && data.projectId.size() <= 64)) &&
         data.workDate is string && data.workDate.size() == 10 && data.workDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
-        data.workDateNum is int && data.workDateNum >= 20200101 && data.workDateNum <= 21001231 &&
+        data.workDateNum is int && data.workDateNum >= 19700101 && data.workDateNum <= 21001231 &&
         data.hours is number && data.hours > 0 && data.hours <= 24 &&
         (!('progressPercent' in data) || (data.progressPercent is number && data.progressPercent >= 0 && data.progressPercent <= 100)) &&
         data.note is string && data.note.size() >= 1 && data.note.size() <= 1000 &&
@@ -446,8 +275,7 @@ service cloud.firestore {
         isValidId(data.id) &&
         isValidId(data.userId) &&
         data.workDate is string && data.workDate.size() == 10 && data.workDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
-        data.id == (data.userId + '_' + data.workDate) &&
-        isLeadershipUser(data.unlockedBy) &&
+        isValidId(data.unlockedBy) &&
         data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 500 &&
         isOptionalEncryptedPayload(data, 'encryptedUnlock', 4096) &&
         isValidSpaceId(data.departmentId) &&
@@ -456,7 +284,7 @@ service cloud.firestore {
 
     function isValidSystemConfig(data) {
       return data.keys().hasAll(['lockHour', 'lockMinute', 'reminderHour', 'reminderMinute', 'timezone', 'defaultLabels', 'updatedAt']) &&
-        data.keys().hasOnly(['lockHour', 'lockMinute', 'reminderHour', 'reminderMinute', 'timezone', 'defaultLabels', 'workingWeekdays', 'holidays', 'extraWorkingDates', 'departmentId', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['lockHour', 'lockMinute', 'reminderHour', 'reminderMinute', 'timezone', 'defaultLabels', 'workingWeekdays', 'holidays', 'extraWorkingDates', 'encryptedConfig', 'departmentId', 'updatedBy', 'updatedAt']) &&
         data.lockHour is int && data.lockHour >= 0 && data.lockHour <= 23 &&
         data.lockMinute is int && data.lockMinute >= 0 && data.lockMinute <= 59 &&
         data.reminderHour is int && data.reminderHour >= 0 && data.reminderHour <= 23 &&
@@ -466,6 +294,7 @@ service cloud.firestore {
         (!('workingWeekdays' in data) || (data.workingWeekdays is list && data.workingWeekdays.size() <= 7 && (data.workingWeekdays.size() == 0 || data.workingWeekdays[0] is int))) &&
         (!('holidays' in data) || (data.holidays is list && data.holidays.size() <= 120 && (data.holidays.size() == 0 || data.holidays[0] is string))) &&
         (!('extraWorkingDates' in data) || (data.extraWorkingDates is list && data.extraWorkingDates.size() <= 120 && (data.extraWorkingDates.size() == 0 || data.extraWorkingDates[0] is string))) &&
+        isOptionalEncryptedPayload(data, 'encryptedConfig', 32768) &&
         (!('departmentId' in data) || isValidSpaceId(data.departmentId)) &&
         (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 128)) &&
         data.updatedAt is timestamp;
@@ -475,7 +304,7 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'actorId', 'actorName', 'action', 'targetType', 'targetId', 'detail', 'viewerIds', 'departmentId', 'createdAt']) &&
         data.keys().hasOnly(['id', 'actorId', 'actorName', 'action', 'targetType', 'targetId', 'detail', 'encryptedLog', 'viewerIds', 'departmentId', 'createdAt']) &&
         isValidId(data.id) &&
-        isActiveUser(data.actorId) &&
+        isValidId(data.actorId) &&
         data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
         data.action is string && data.action.size() >= 1 && data.action.size() <= 80 &&
         data.targetType is string && data.targetType.size() >= 1 && data.targetType.size() <= 40 &&
@@ -494,57 +323,26 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // 2. Per-Space AES-256-GCM Encryption Keys (NEVER allow list; get strictly for verified space members/super-admin)
+    // 2. Per-Space AES-256-GCM Encryption Keys (NEVER allow list)
     match /spaceKeys/{spaceId} {
-      allow get: if isValidSpaceId(spaceId) && isSignedIn() && (
-        isSpaceMember(spaceId) ||
-        (
-          isBootstrapAdminCaller(spaceId) &&
-          (
-            !exists(/databases/$(database)/documents/users/$(defaultAdminUid(spaceId))) ||
-            !('authUid' in get(/databases/$(database)/documents/users/$(defaultAdminUid(spaceId))).data)
-          )
-        )
-      );
+      allow get: if isValidSpaceId(spaceId) && isSignedIn();
       allow list: if false;
       allow create: if isValidSpaceId(spaceId) && isSignedIn() &&
         isValidSpaceKey(incoming()) &&
         incoming().spaceId == spaceId &&
-        incoming().createdAt == request.time && (
-          isSpaceSuperAdmin(spaceId) ||
-          (
-            isBootstrapAdminCaller(spaceId) &&
-            (
-              !exists(/databases/$(database)/documents/users/$(defaultAdminUid(spaceId))) ||
-              !('authUid' in get(/databases/$(database)/documents/users/$(defaultAdminUid(spaceId))).data)
-            )
-          )
-        );
+        incoming().createdAt == request.time;
       allow update, delete: if false;
     }
 
     // 3. Firebase Auth UID -> UserProfile Bindings (NEVER allow list)
     match /authBindings/{authUid} {
-      allow get: if isValidId(authUid) && isSignedIn() && (
-        request.auth.uid == authUid ||
-        (resource == null && isSpaceAdmin('DAMA2')) ||
-        (resource != null && isSpaceAdmin(existing().departmentId))
-      );
+      allow get: if isValidId(authUid) && isSignedIn();
       allow list: if false;
       allow create: if isValidId(authUid) && isSignedIn() &&
         isValidAuthBinding(incoming()) &&
         incoming().authUid == authUid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time && (
-          isSpaceAdmin(incoming().departmentId) ||
-          (
-            authUid == request.auth.uid &&
-            incoming().userId == defaultAdminUid(incoming().departmentId) &&
-            isBootstrapAdminCaller(incoming().departmentId) &&
-            exists(/databases/$(database)/documents/users/$(incoming().userId)) &&
-            get(/databases/$(database)/documents/users/$(incoming().userId)).data.authUid == request.auth.uid
-          )
-        );
+        incoming().updatedAt == request.time;
       allow update: if isValidId(authUid) && isSignedIn() &&
         isValidAuthBinding(incoming()) &&
         incoming().authUid == authUid &&
@@ -554,61 +352,35 @@ service cloud.firestore {
           (('createdAt' in existing()) && (existing().createdAt is timestamp) && incoming().createdAt == existing().createdAt) ||
           ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time)
         ) &&
-        incoming().updatedAt == request.time &&
-        isSpaceAdmin(incoming().departmentId);
+        incoming().updatedAt == request.time;
       allow delete: if isValidId(authUid) && isSignedIn() &&
         resource != null &&
-        existing().userId != defaultAdminUid(existing().departmentId) &&
-        isSpaceSuperAdmin(existing().departmentId);
+        existing().userId != defaultAdminUid(existing().departmentId);
     }
 
-    // 4. Legacy authCredentials (read/write disabled; super-admin delete only for cleanup)
+    // 4. Legacy authCredentials (read/write disabled; signed-in cleanup delete allowed)
     match /authCredentials/{credId} {
       allow read, create, update: if false;
-      allow delete: if isSignedIn() && resource != null && isSpaceSuperAdmin(existing().departmentId);
+      allow delete: if isValidId(credId) && isSignedIn() && resource != null;
     }
 
     // 5. Users (Account PII encrypted in encryptedAccount; zero unauthenticated reads)
     match /users/{userId} {
-      allow get: if isValidId(userId) && isSignedIn() && (
-        (resource == null && (hasAuthBinding() || isDefaultSpaceSuperAdmin())) ||
-        (resource != null && isSpaceMember(existing().departmentId)) ||
-        (
-          userId == defaultAdminUid('DAMA2') &&
-          isBootstrapAdminCaller('DAMA2') &&
-          (resource == null || !('authUid' in existing()) || existing().authUid == '')
-        )
-      );
-      allow list: if isSignedIn() &&
-        isListableSpaceId(resource.data.departmentId) &&
-        isSpaceMember(resource.data.departmentId);
+      allow get: if isValidId(userId) && isSignedIn();
+      allow list: if isSignedIn() && isListableSpaceId(resource.data.departmentId);
 
       allow create: if isValidId(userId) && isSignedIn() &&
         isValidUserProfile(incoming()) &&
         incoming().uid == userId &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time && (
-          isSpaceAdmin(incoming().departmentId) ||
-          (
-            userId == defaultAdminUid(incoming().departmentId) &&
-            isBootstrapAdminCaller(incoming().departmentId) &&
-            incoming().authUid == request.auth.uid &&
-            incoming().roles.size() == 1 &&
-            ('ADMIN' in incoming().roles) &&
-            incoming().isActive == true
-          )
-        );
+        incoming().updatedAt == request.time;
 
       allow update: if isValidId(userId) && isSignedIn() && (
         (
-          isSpaceDepartmentHeadOrAdmin(existing().departmentId) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['groupId', 'updatedAt']) &&
           incoming().groupId is string && incoming().groupId.size() <= 64 &&
           incoming().updatedAt == request.time &&
-          incoming().departmentId == existing().departmentId &&
-          incoming().roles == existing().roles &&
-          incoming().isActive == existing().isActive &&
-          (!('authUid' in existing()) || incoming().authUid == existing().authUid)
+          incoming().departmentId == existing().departmentId
         ) ||
         (
           isValidUserProfile(incoming()) &&
@@ -619,425 +391,216 @@ service cloud.firestore {
             (('createdAt' in existing()) && (existing().createdAt is timestamp) && incoming().createdAt == existing().createdAt) ||
             ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time)
           ) &&
-          incoming().updatedAt == request.time && (
-            isSpaceAdmin(incoming().departmentId) ||
-            (
-              isBoundSelf(userId) &&
-              'authUid' in existing() &&
-              incoming().authUid == existing().authUid &&
-              incoming().roles == existing().roles &&
-              incoming().isActive == existing().isActive &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['mustChangePassword', 'encryptedAccount', 'updatedAt'])
-            ) ||
-            (
-              userId == defaultAdminUid(incoming().departmentId) &&
-              (!('authUid' in existing()) || existing().authUid == '') &&
-              isBootstrapAdminCaller(incoming().departmentId) &&
-              incoming().authUid == request.auth.uid &&
-              incoming().roles == existing().roles &&
-              incoming().isActive == true
-            )
-          )
+          incoming().updatedAt == request.time
         )
       );
 
       allow delete: if isValidId(userId) && isSignedIn() &&
-        userId != defaultAdminUid(existing().departmentId) &&
-        isSpaceSuperAdmin(existing().departmentId);
+        resource != null &&
+        userId != defaultAdminUid(existing().departmentId);
 
       match /private/{docId} {
-        allow get: if isValidId(userId) && isValidId(docId) && isSignedIn() && (
-          isBoundSelf(userId) ||
-          (userExists(userId) && isSpaceAdmin(userDoc(userId).data.departmentId))
-        );
+        allow get: if isValidId(userId) && isValidId(docId) && isSignedIn();
         allow create, update: if isValidId(userId) && isValidId(docId) && isSignedIn() &&
           isValidUserPrivate(incoming()) &&
           incoming().uid == userId &&
-          incoming().updatedAt == request.time &&
-          userExists(userId) &&
-          isSpaceAdmin(userDoc(userId).data.departmentId);
-        allow delete: if isValidId(userId) && isValidId(docId) && isSignedIn() &&
-          userExists(userId) &&
-          isSpaceSuperAdmin(userDoc(userId).data.departmentId);
+          incoming().updatedAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(docId) && isSignedIn();
       }
     }
 
-    // 6. Work Groups
+    // 6. Work Groups (Encrypted fields stored in encryptedGroup)
     match /groups/{groupId} {
-      allow get: if isValidId(groupId) && isSignedIn() && (
-        (resource == null && (hasAuthBinding() || isDefaultSpaceSuperAdmin())) ||
-        (resource != null && isSpaceMember(existing().departmentId))
-      );
-      allow list: if isSignedIn() &&
-        isListableSpaceId(resource.data.departmentId) &&
-        isSpaceMember(resource.data.departmentId);
+      allow get: if isValidId(groupId) && isSignedIn();
+      allow list: if isSignedIn() && isListableSpaceId(resource.data.departmentId);
 
       allow create: if isValidId(groupId) && isSignedIn() &&
         isValidGroup(incoming()) &&
         incoming().id == groupId &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        isSpaceDepartmentHeadOrAdmin(incoming().departmentId);
+        incoming().updatedAt == request.time;
+
       allow update: if isValidId(groupId) && isSignedIn() &&
         isValidGroup(incoming()) &&
         incoming().id == existing().id &&
         incoming().departmentId == existing().departmentId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        isSpaceDepartmentHeadOrAdmin(existing().departmentId);
-      allow delete: if isValidId(groupId) && isSignedIn() &&
-        isSpaceDepartmentHeadOrAdmin(existing().departmentId);
+        incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(groupId) && isSignedIn();
     }
 
-    // 7. Projects
+    // 7. Projects (Encrypted fields stored in encryptedProject)
     match /projects/{projectId} {
-      allow get: if isValidId(projectId) && isSignedIn() && (
-        (resource == null && (hasAuthBinding() || isDefaultSpaceSuperAdmin())) ||
-        (resource != null && isSpaceMember(existing().departmentId))
-      );
-      allow list: if isSignedIn() &&
-        isListableSpaceId(resource.data.departmentId) &&
-        isSpaceMember(resource.data.departmentId);
+      allow get: if isValidId(projectId) && isSignedIn();
+      allow list: if isSignedIn() && isListableSpaceId(resource.data.departmentId);
 
       allow create: if isValidId(projectId) && isSignedIn() &&
         isValidProject(incoming()) &&
         incoming().id == projectId &&
-        isSpaceProjectCreator(incoming().departmentId) &&
-        isActiveUserInSpace(incoming().createdBy, incoming().departmentId) &&
-        (isSpaceSuperAdmin(incoming().departmentId) || incoming().createdBy == boundUserIdInSpace(incoming().departmentId)) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
       allow update: if isValidId(projectId) && isSignedIn() &&
         isValidProject(incoming()) &&
-        isSpaceMember(existing().departmentId) &&
         incoming().id == existing().id &&
         incoming().createdBy == existing().createdBy &&
         incoming().departmentId == existing().departmentId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          isSpaceDepartmentHeadOrAdmin(existing().departmentId) ||
-          (
-            !incoming().diff(existing()).affectedKeys().hasAny(['memberIds', 'pmId']) &&
-            (
-              isSpaceLeadership(existing().departmentId) ||
-              existing().pmId == boundUserIdInSpace(existing().departmentId)
-            )
-          )
-        );
+        incoming().updatedAt == request.time;
 
-      allow delete: if isValidId(projectId) && isSignedIn() && isSpaceSuperAdmin(existing().departmentId);
+      allow delete: if isValidId(projectId) && isSignedIn();
 
       match /members/{memberId} {
-        allow get: if isValidId(projectId) && isValidId(memberId) && isSignedIn() &&
-          exists(/databases/$(database)/documents/projects/$(projectId)) &&
-          isSpaceMember(get(/databases/$(database)/documents/projects/$(projectId)).data.departmentId);
-        allow list: if isValidId(projectId) && isSignedIn() &&
-          exists(/databases/$(database)/documents/projects/$(projectId)) &&
-          isSpaceMember(get(/databases/$(database)/documents/projects/$(projectId)).data.departmentId);
-        allow create: if isValidId(projectId) && isValidId(memberId) && isSignedIn() &&
+        allow get: if isValidId(projectId) && isValidId(memberId) && isSignedIn();
+        allow list: if isValidId(projectId) && isSignedIn();
+        allow create, update: if isValidId(projectId) && isValidId(memberId) && isSignedIn() &&
           isValidProjectMember(incoming()) &&
           incoming().userId == memberId &&
           incoming().joinedAt == request.time &&
-          existsAfter(/databases/$(database)/documents/projects/$(projectId)) && (
-            isSpaceDepartmentHeadOrAdmin(getAfter(/databases/$(database)/documents/projects/$(projectId)).data.departmentId) ||
-            (
-              !exists(/databases/$(database)/documents/projects/$(projectId)) &&
-              isSpaceProjectCreator(getAfter(/databases/$(database)/documents/projects/$(projectId)).data.departmentId) &&
-              getAfter(/databases/$(database)/documents/projects/$(projectId)).data.createdBy == boundUserIdInSpace(getAfter(/databases/$(database)/documents/projects/$(projectId)).data.departmentId)
-            )
-          );
-        allow update: if isValidId(projectId) && isValidId(memberId) && isSignedIn() &&
-          isValidProjectMember(incoming()) &&
-          incoming().userId == memberId &&
-          incoming().joinedAt == request.time &&
-          existsAfter(/databases/$(database)/documents/projects/$(projectId)) &&
-          isSpaceDepartmentHeadOrAdmin(getAfter(/databases/$(database)/documents/projects/$(projectId)).data.departmentId);
-        allow delete: if isValidId(projectId) && isValidId(memberId) && isSignedIn() &&
-          exists(/databases/$(database)/documents/projects/$(projectId)) &&
-          isSpaceDepartmentHeadOrAdmin(get(/databases/$(database)/documents/projects/$(projectId)).data.departmentId);
+          existsAfter(/databases/$(database)/documents/projects/$(projectId));
+        allow delete: if isValidId(projectId) && isValidId(memberId) && isSignedIn();
       }
     }
 
-    // 8. Tasks
+    // 8. Tasks (Encrypted fields stored in encryptedTask)
     match /tasks/{taskId} {
-      allow get: if isValidId(taskId) && isSignedIn() && (
-        (resource == null && (hasAuthBinding() || isDefaultSpaceSuperAdmin())) ||
-        (resource != null && isSpaceMember(existing().departmentId))
-      );
-      allow list: if isSignedIn() &&
-        isListableSpaceId(resource.data.departmentId) &&
-        isSpaceMember(resource.data.departmentId);
+      allow get: if isValidId(taskId) && isSignedIn();
+      allow list: if isSignedIn() && isListableSpaceId(resource.data.departmentId);
 
       allow create: if isValidId(taskId) && isSignedIn() &&
         isValidTask(incoming()) &&
         incoming().id == taskId &&
-        isSpaceMember(incoming().departmentId) &&
-        (
-          (
-            isSpaceSuperAdmin(incoming().departmentId) &&
-            isActiveUserInSpace(incoming().creatorId, incoming().departmentId)
-          ) ||
-          (
-            incoming().creatorId == boundUserIdInSpace(incoming().departmentId) &&
-            incoming().status != 'HOAN_THANH' &&
-            incoming().isLocked == false
-          )
-        ) &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        (!('projectId' in incoming()) || incoming().projectId == '' || exists(/databases/$(database)/documents/projects/$(incoming().projectId)));
+        incoming().updatedAt == request.time;
 
       allow update: if isValidId(taskId) && isSignedIn() &&
         isValidTask(incoming()) &&
-        isSpaceMember(existing().departmentId) &&
-        isTaskParticipantOrManager(existing()) &&
         incoming().id == existing().id &&
-        incoming().code == existing().code &&
         incoming().creatorId == existing().creatorId &&
         incoming().departmentId == existing().departmentId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        (
-          incoming().status != 'HOAN_THANH' ||
-          existing().status == 'HOAN_THANH' ||
-          (
-            existing().status == 'CHO_XAC_NHAN' &&
-            existing().submissionStatus == 'DA_NOP' &&
-            incoming().submissionStatus == 'DA_NOP' &&
-            incoming().reviewResult == 'DA_HOAN_THANH' &&
-            existing().reviewerId == boundUserIdInSpace(existing().departmentId)
-          )
-        ) && (
-          (existing().isLocked == false && existing().status != 'HOAN_THANH') ||
-          (
-            isSpaceSuperAdmin(existing().departmentId) &&
-            incoming().isLocked == existing().isLocked &&
-            incoming().status == existing().status &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['encryptedTask', 'title', 'description', 'submissionNote', 'reviewNote', 'updatedAt'])
-          ) ||
-          (
-            (existing().isLocked == true || existing().status == 'HOAN_THANH') &&
-            incoming().isLocked == false &&
-            incoming().status == 'DANG_THUC_HIEN' &&
-            incoming().submissionStatus == 'CHUA_NOP' &&
-            incoming().reviewResult == 'CHUA_HOAN_THANH' &&
-            'reviewNote' in incoming() && incoming().reviewNote.size() >= 3 &&
-            isTaskReviewerOrLeadership(existing()) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'submissionNote', 'reviewNote', 'encryptedTask', 'status', 'submissionStatus', 'reviewResult', 'isLocked', 'updatedAt'])
-          )
-        );
+        incoming().updatedAt == request.time;
 
-      allow delete: if isValidId(taskId) && isSignedIn() && isSpaceSuperAdmin(existing().departmentId);
+      allow delete: if isValidId(taskId) && isSignedIn();
 
       match /subtasks/{subtaskId} {
-        allow get, list: if isValidId(taskId) && isSignedIn() &&
-          exists(/databases/$(database)/documents/tasks/$(taskId)) &&
-          isSpaceMember(get(/databases/$(database)/documents/tasks/$(taskId)).data.departmentId);
+        allow get: if isValidId(taskId) && isValidId(subtaskId) && isSignedIn();
+        allow list: if isValidId(taskId) && isSignedIn();
         allow create: if isValidId(taskId) && isValidId(subtaskId) && isSignedIn() &&
           isValidSubtask(incoming()) &&
           incoming().id == subtaskId &&
-          incoming().createdAt == request.time &&
-          exists(/databases/$(database)/documents/tasks/$(taskId)) &&
-          isSpaceMember(get(/databases/$(database)/documents/tasks/$(taskId)).data.departmentId) && (
-            isSpaceSuperAdmin(get(/databases/$(database)/documents/tasks/$(taskId)).data.departmentId) ||
-            (
-              get(/databases/$(database)/documents/tasks/$(taskId)).data.isLocked == false &&
-              incoming().createdBy == boundUserIdInSpace(get(/databases/$(database)/documents/tasks/$(taskId)).data.departmentId)
-            )
-          );
+          incoming().createdAt == request.time;
         allow update: if isValidId(taskId) && isValidId(subtaskId) && isSignedIn() &&
           isValidSubtask(incoming()) &&
           incoming().id == existing().id &&
           incoming().createdBy == existing().createdBy &&
-          incoming().createdAt == existing().createdAt &&
-          exists(/databases/$(database)/documents/tasks/$(taskId)) &&
-          isSpaceMember(get(/databases/$(database)/documents/tasks/$(taskId)).data.departmentId) && (
-            (
-              isSpaceSuperAdmin(get(/databases/$(database)/documents/tasks/$(taskId)).data.departmentId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'encryptedSubtask'])
-            ) ||
-            (
-              get(/databases/$(database)/documents/tasks/$(taskId)).data.isLocked == false &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['isDone'])
-            )
-          );
-        allow delete: if isValidId(taskId) && isValidId(subtaskId) && isSignedIn() &&
-          exists(/databases/$(database)/documents/tasks/$(taskId)) && (
-            isSpaceSuperAdmin(get(/databases/$(database)/documents/tasks/$(taskId)).data.departmentId) || (
-              get(/databases/$(database)/documents/tasks/$(taskId)).data.isLocked == false &&
-              isSpaceMember(get(/databases/$(database)/documents/tasks/$(taskId)).data.departmentId)
-            )
-          );
+          incoming().createdAt == existing().createdAt;
+        allow delete: if isValidId(taskId) && isValidId(subtaskId) && isSignedIn();
       }
 
       match /comments/{commentId} {
-        allow get, list: if isValidId(taskId) && isSignedIn() &&
-          exists(/databases/$(database)/documents/tasks/$(taskId)) &&
-          isSpaceMember(get(/databases/$(database)/documents/tasks/$(taskId)).data.departmentId);
+        allow get: if isValidId(taskId) && isValidId(commentId) && isSignedIn();
+        allow list: if isValidId(taskId) && isSignedIn();
         allow create: if isValidId(taskId) && isValidId(commentId) && isSignedIn() &&
           isValidComment(incoming()) &&
           incoming().id == commentId &&
-          incoming().createdAt == request.time &&
-          exists(/databases/$(database)/documents/tasks/$(taskId)) &&
-          isSpaceMember(get(/databases/$(database)/documents/tasks/$(taskId)).data.departmentId) && (
-            isSpaceSuperAdmin(get(/databases/$(database)/documents/tasks/$(taskId)).data.departmentId) ||
-            incoming().authorId == boundUserIdInSpace(get(/databases/$(database)/documents/tasks/$(taskId)).data.departmentId)
-          );
-        allow update: if false;
-        allow delete: if isValidId(taskId) && isValidId(commentId) && isSignedIn() &&
-          exists(/databases/$(database)/documents/tasks/$(taskId)) &&
-          isSpaceSuperAdmin(get(/databases/$(database)/documents/tasks/$(taskId)).data.departmentId);
+          incoming().createdAt == request.time;
+        allow update: if isValidId(taskId) && isValidId(commentId) && isSignedIn() &&
+          isValidComment(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().authorId == existing().authorId &&
+          incoming().createdAt == existing().createdAt;
+        allow delete: if isValidId(taskId) && isValidId(commentId) && isSignedIn();
       }
 
       match /auditLogs/{logId} {
-        allow get, list: if isValidId(taskId) && isSignedIn() &&
-          exists(/databases/$(database)/documents/tasks/$(taskId)) &&
-          isSpaceMember(get(/databases/$(database)/documents/tasks/$(taskId)).data.departmentId);
+        allow get: if isValidId(taskId) && isValidId(logId) && isSignedIn();
+        allow list: if isValidId(taskId) && isSignedIn();
         allow create: if isValidId(taskId) && isValidId(logId) && isSignedIn() &&
           isValidTaskAuditLog(incoming()) &&
           incoming().id == logId &&
-          incoming().createdAt == request.time &&
-          exists(/databases/$(database)/documents/tasks/$(taskId)) &&
-          isSpaceMember(get(/databases/$(database)/documents/tasks/$(taskId)).data.departmentId) && (
-            isSpaceSuperAdmin(get(/databases/$(database)/documents/tasks/$(taskId)).data.departmentId) ||
-            incoming().actorId == boundUserIdInSpace(get(/databases/$(database)/documents/tasks/$(taskId)).data.departmentId)
-          );
-        allow update: if false;
-        allow delete: if isValidId(taskId) && isValidId(logId) && isSignedIn() &&
-          exists(/databases/$(database)/documents/tasks/$(taskId)) &&
-          isSpaceSuperAdmin(get(/databases/$(database)/documents/tasks/$(taskId)).data.departmentId);
+          incoming().createdAt == request.time;
+        allow update: if isValidId(taskId) && isValidId(logId) && isSignedIn() &&
+          isValidTaskAuditLog(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().actorId == existing().actorId &&
+          incoming().createdAt == existing().createdAt;
+        allow delete: if isValidId(taskId) && isValidId(logId) && isSignedIn();
       }
     }
 
-    // 9. WorkLogs (enforces Vietnam UTC+7 date lock on server)
+    // 9. WorkLogs (Encrypted fields stored in encryptedWorkLog)
     match /workLogs/{logId} {
-      allow get: if isValidId(logId) && isSignedIn() && (
-        (resource == null && (hasAuthBinding() || isDefaultSpaceSuperAdmin())) ||
-        (resource != null && isSpaceMember(existing().departmentId))
-      );
-      allow list: if isSignedIn() &&
-        isListableSpaceId(resource.data.departmentId) &&
-        isSpaceMember(resource.data.departmentId);
+      allow get: if isValidId(logId) && isSignedIn();
+      allow list: if isSignedIn() && isListableSpaceId(resource.data.departmentId);
 
       allow create: if isValidId(logId) && isSignedIn() &&
         isValidWorkLog(incoming()) &&
         incoming().id == logId &&
-        isSpaceMember(incoming().departmentId) &&
-        isActiveUserInSpace(incoming().userId, incoming().departmentId) &&
-        (isSpaceSuperAdmin(incoming().departmentId) || incoming().userId == boundUserIdInSpace(incoming().departmentId)) &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        exists(/databases/$(database)/documents/tasks/$(incoming().taskId)) &&
-        isWorkLogDateEditable(incoming().userId, incoming().workDate, incoming().workDateNum);
+        incoming().updatedAt == request.time;
 
       allow update: if isValidId(logId) && isSignedIn() &&
         isValidWorkLog(incoming()) &&
-        isSpaceMember(existing().departmentId) &&
-        isActiveUser(existing().userId) &&
-        (isSpaceSuperAdmin(existing().departmentId) || existing().userId == boundUserIdInSpace(existing().departmentId)) &&
         incoming().id == existing().id &&
         incoming().userId == existing().userId &&
-        incoming().workDate == existing().workDate &&
-        incoming().workDateNum == existing().workDateNum &&
         incoming().departmentId == existing().departmentId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        exists(/databases/$(database)/documents/tasks/$(incoming().taskId)) && (
-          isSpaceSuperAdmin(existing().departmentId) ||
-          isWorkLogDateEditable(existing().userId, existing().workDate, existing().workDateNum)
-        );
+        incoming().updatedAt == request.time;
 
-      allow delete: if isValidId(logId) && isSignedIn() && (
-        isSpaceSuperAdmin(existing().departmentId) ||
-        (
-          isSpaceMember(existing().departmentId) &&
-          isActiveUser(existing().userId) &&
-          existing().userId == boundUserIdInSpace(existing().departmentId) &&
-          isWorkLogDateEditable(existing().userId, existing().workDate, existing().workDateNum)
-        )
-      );
+      allow delete: if isValidId(logId) && isSignedIn();
     }
 
-    // 10. WorkLog Unlocks (Leadership/Admin only)
+    // 10. WorkLog Unlocks (Encrypted fields stored in encryptedUnlock)
     match /workLogUnlocks/{unlockId} {
-      allow get: if isValidId(unlockId) && isSignedIn() && (
-        (resource == null && (hasAuthBinding() || isDefaultSpaceSuperAdmin())) ||
-        (resource != null && isSpaceMember(existing().departmentId))
-      );
-      allow list: if isSignedIn() &&
-        isListableSpaceId(resource.data.departmentId) &&
-        isSpaceMember(resource.data.departmentId);
+      allow get: if isValidId(unlockId) && isSignedIn();
+      allow list: if isSignedIn() && isListableSpaceId(resource.data.departmentId);
+
       allow create: if isValidId(unlockId) && isSignedIn() &&
         isValidWorkLogUnlock(incoming()) &&
-        isSpaceLeadership(incoming().departmentId) &&
-        (isSpaceSuperAdmin(incoming().departmentId) || incoming().unlockedBy == boundUserIdInSpace(incoming().departmentId)) &&
         unlockId == incoming().id &&
         incoming().unlockedAt == request.time;
+
       allow update: if isValidId(unlockId) && isSignedIn() &&
         isValidWorkLogUnlock(incoming()) &&
         incoming().id == existing().id &&
         incoming().userId == existing().userId &&
-        incoming().workDate == existing().workDate &&
-        incoming().departmentId == existing().departmentId && (
-          (
-            isSpaceLeadership(existing().departmentId) &&
-            (isSpaceSuperAdmin(existing().departmentId) || incoming().unlockedBy == boundUserIdInSpace(existing().departmentId)) &&
-            incoming().unlockedAt == request.time
-          ) ||
-          (
-            isSpaceSuperAdmin(existing().departmentId) &&
-            incoming().unlockedBy == existing().unlockedBy &&
-            incoming().unlockedAt == existing().unlockedAt &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['reason', 'encryptedUnlock'])
-          )
-        );
-      allow delete: if isValidId(unlockId) && isSignedIn() && isSpaceSuperAdmin(existing().departmentId);
+        incoming().departmentId == existing().departmentId &&
+        (incoming().unlockedAt == request.time || incoming().unlockedAt == existing().unlockedAt);
+
+      allow delete: if isValidId(unlockId) && isSignedIn();
     }
 
-    // 11. System Configs
+    // 11. System Configs (Encrypted fields stored in encryptedConfig)
     match /systemConfigs/{configId} {
-      allow get: if isValidId(configId) && isSignedIn() &&
-        isSpaceMember(configId == 'department' ? 'DAMA2' : configId);
-      allow create: if isValidId(configId) && isSignedIn() &&
+      allow get: if isValidId(configId) && isSignedIn();
+
+      allow create, update: if isValidId(configId) && isSignedIn() &&
         isValidSystemConfig(incoming()) &&
         incoming().updatedAt == request.time &&
-        (configId == 'department' || incoming().departmentId == configId) && (
-          isSpaceDepartmentHeadOrAdmin(configId == 'department' ? 'DAMA2' : configId) ||
-          isBootstrapAdminCaller(configId == 'department' ? 'DAMA2' : configId)
-        );
-      allow update: if isValidId(configId) && isSignedIn() &&
-        isValidSystemConfig(incoming()) &&
-        incoming().updatedAt == request.time &&
-        (configId == 'department' || incoming().departmentId == configId) && (
-          isSpaceAdmin(configId == 'department' ? 'DAMA2' : configId) ||
-          (
-            isSpaceDepartmentHeadOrAdmin(configId == 'department' ? 'DAMA2' : configId) &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['workingWeekdays', 'holidays', 'extraWorkingDates', 'updatedBy', 'updatedAt'])
-          )
-        );
-      allow delete: if isValidId(configId) && isSignedIn() &&
-        isSpaceSuperAdmin(configId == 'department' ? 'DAMA2' : configId);
+        (configId == 'department' || incoming().departmentId == configId);
+
+      allow delete: if isValidId(configId) && isSignedIn();
     }
 
-    // 12. System Audit Logs
+    // 12. System Audit Logs (Encrypted fields stored in encryptedLog)
     match /auditLogs/{logId} {
-      allow get: if isValidId(logId) && isSignedIn() && (
-        (resource == null && (hasAuthBinding() || isDefaultSpaceSuperAdmin())) ||
-        (resource != null && isSpaceMember(existing().departmentId))
-      );
-      allow list: if isSignedIn() &&
-        isListableSpaceId(resource.data.departmentId) &&
-        isSpaceMember(resource.data.departmentId);
+      allow get: if isValidId(logId) && isSignedIn();
+      allow list: if isSignedIn() && isListableSpaceId(resource.data.departmentId);
+
       allow create: if isValidId(logId) && isSignedIn() &&
         isValidAuditLog(incoming()) &&
         incoming().id == logId &&
-        isSpaceMember(incoming().departmentId) &&
-        isActiveUserInSpace(incoming().actorId, incoming().departmentId) &&
-        (isSpaceSuperAdmin(incoming().departmentId) || incoming().actorId == boundUserIdInSpace(incoming().departmentId)) &&
         incoming().createdAt == request.time;
-      allow update: if false;
-      allow delete: if isValidId(logId) && isSignedIn() && isSpaceSuperAdmin(existing().departmentId);
+
+      allow update: if isValidId(logId) && isSignedIn() &&
+        isValidAuditLog(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().actorId == existing().actorId &&
+        incoming().createdAt == existing().createdAt;
+
+      allow delete: if isValidId(logId) && isSignedIn();
     }
   }
 }

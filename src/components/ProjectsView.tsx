@@ -13,6 +13,7 @@ import {
 } from '../types/domain';
 import {
   addProjectMember,
+  deleteProjectWithMembers,
   removeProjectMember,
   saveProject,
   updateProjectMember,
@@ -91,6 +92,8 @@ export function ProjectsView({
   const [memberActionLoading, setMemberActionLoading] = useState(false);
   const [memberActionError, setMemberActionError] = useState('');
   const [confirmRemoveUid, setConfirmRemoveUid] = useState<string | null>(null);
+  const [confirmDeleteProject, setConfirmDeleteProject] = useState(false);
+  const [deletingProject, setDeletingProject] = useState(false);
 
   function openCreate() {
     setEditingProject(null);
@@ -151,6 +154,28 @@ export function ProjectsView({
       setError(err instanceof Error ? err.message : 'Không thể lưu dự án.');
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleDeleteProject() {
+    if (!selectedProject || deletingProject) return;
+    setDeletingProject(true);
+    setError('');
+    try {
+      const codeToNotify = selectedProject.code;
+      await deleteProjectWithMembers({
+        project: selectedProject,
+        tasks,
+        actor: currentUser,
+        allUsers: users,
+      });
+      setConfirmDeleteProject(false);
+      setSelectedProjectId(null);
+      onNotify(`Đã xóa dự án ${codeToNotify}.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Không thể xóa dự án.');
+    } finally {
+      setDeletingProject(false);
     }
   }
 
@@ -406,7 +431,7 @@ export function ProjectsView({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {canEditProject(currentUser, selectedProject) && (
               <button
                 type="button"
@@ -415,6 +440,35 @@ export function ProjectsView({
               >
                 <Edit3 className="w-3.5 h-3.5" />
                 Chỉnh sửa dự án
+              </button>
+            )}
+            {confirmDeleteProject ? (
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={deletingProject}
+                  onClick={() => setConfirmDeleteProject(false)}
+                  className="px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingProject}
+                  onClick={handleDeleteProject}
+                  className="px-3 py-1.5 text-xs font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50"
+                >
+                  {deletingProject ? 'Đang xóa...' : 'Xác nhận xóa dự án'}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteProject(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Xóa dự án
               </button>
             )}
             <button
@@ -511,22 +565,19 @@ export function ProjectsView({
           />
         )}
 
-        {detailTab === 'LIST' && (() => {
-          const tier = getUserScopeTier(currentUser);
-          return (
-            <TaskListView
-              tasks={projectTasks}
-              users={users}
-              groups={groups}
-              projects={projects}
-              filterUsers={tier === 'SYSTEM_ADMIN' || tier === 'DEPARTMENT_HEAD' ? users : members}
-              hideGroupFilter={tier === 'STAFF'}
-              hideAssigneeFilter={tier === 'STAFF'}
-              onSelectTask={onSelectTask}
-              onCreateTask={() => onCreateTaskInProject(selectedProject.id)}
-            />
-          );
-        })()}
+        {detailTab === 'LIST' && (
+          <TaskListView
+            tasks={projectTasks}
+            users={users}
+            groups={groups}
+            projects={projects}
+            filterUsers={users}
+            hideGroupFilter={false}
+            hideAssigneeFilter={false}
+            onSelectTask={onSelectTask}
+            onCreateTask={() => onCreateTaskInProject(selectedProject.id)}
+          />
+        )}
 
         {detailTab === 'MEMBERS' && (() => {
           const project = selectedProject;

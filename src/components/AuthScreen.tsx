@@ -7,15 +7,25 @@ import {
   EyeOff,
   KeyRound,
   LogOut,
+  Mail,
   ShieldCheck,
   User,
 } from 'lucide-react';
 import { UserProfile } from '../types/domain';
-import { changeOwnPassword, loginWithUsernamePassword } from '../lib/firestoreService';
+import { DAMA2_SUPER_ADMIN_EMAIL, maskEmail } from '../lib/firebase';
+import {
+  changeOwnPassword,
+  loginOrCreateAdminWithGoogle,
+  loginWithUsernamePassword,
+} from '../lib/firestoreService';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthScreenProps {
-  onAuthenticated: (result: { user: UserProfile; mustChangePassword: boolean }) => Promise<void> | void;
+  onAuthenticated: (result: {
+    user: UserProfile;
+    mustChangePassword: boolean;
+    createdNew?: boolean;
+  }) => Promise<void> | void;
   notice?: string;
 }
 
@@ -27,6 +37,7 @@ export function AuthScreen({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState('');
 
   async function handleLogin(e: React.FormEvent) {
@@ -52,6 +63,30 @@ export function AuthScreen({
     }
   }
 
+  async function handleGoogleAdminLogin() {
+    setError('');
+    setGoogleLoading(true);
+    try {
+      const res = await loginOrCreateAdminWithGoogle();
+      await onAuthenticated(res);
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      if (rawMsg.includes('popup-closed-by-user')) {
+        setError('Bạn đã đóng cửa sổ đăng nhập Google trước khi hoàn tất.');
+      } else if (rawMsg.includes('unauthorized-domain')) {
+        setError(
+          'Tên miền hiện tại chưa được cấp phép đăng nhập Google trong Firebase Authentication (Authorized domains).'
+        );
+      } else if (rawMsg.includes('popup-blocked')) {
+        setError('Trình duyệt đã chặn cửa sổ bật lên (popup). Vui lòng cho phép popup rồi thử lại.');
+      } else {
+        setError(rawMsg || 'Không thể khởi tạo hoặc đăng nhập tài khoản Admin bằng Google.');
+      }
+    } finally {
+      setGoogleLoading(false);
+    }
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col justify-center py-10 px-4 sm:px-6 lg:px-8">
       <div className="sm:mx-auto sm:w-full sm:max-w-md">
@@ -71,7 +106,7 @@ export function AuthScreen({
           <div className="space-y-1">
             <h1 className="text-lg font-semibold text-slate-900">Đăng nhập hệ thống</h1>
             <p className="text-xs text-slate-500">
-              Sử dụng tài khoản nội bộ do Quản trị viên cấp. Không hỗ trợ tự đăng ký.
+              Đăng nhập bằng tài khoản nội bộ hoặc tự khởi tạo tài khoản Admin bằng Google quản trị.
             </p>
           </div>
 
@@ -137,15 +172,43 @@ export function AuthScreen({
 
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || googleLoading}
               className="w-full py-2.5 px-4 rounded-lg bg-blue-700 text-white text-sm font-medium hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:opacity-50 transition-colors"
             >
               {loading ? 'Đang xác thực...' : 'Đăng nhập'}
             </button>
           </form>
 
+          <div className="relative">
+            <div className="absolute inset-0 flex items-center" aria-hidden="true">
+              <div className="w-full border-t border-slate-200" />
+            </div>
+            <div className="relative flex justify-center text-[11px] uppercase tracking-wider">
+              <span className="bg-white px-2.5 text-slate-400">Hoặc khởi tạo / vào nhanh Admin</span>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={handleGoogleAdminLogin}
+              disabled={loading || googleLoading}
+              className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg border border-slate-300 bg-white text-slate-800 text-sm font-medium hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:opacity-50 transition-colors"
+            >
+              <Mail className="w-4 h-4 text-blue-700 shrink-0" />
+              <span>
+                {googleLoading
+                  ? 'Đang tạo & đăng nhập Admin...'
+                  : 'Tự tạo & đăng nhập Admin bằng Google'}
+              </span>
+            </button>
+            <p className="text-[11px] text-slate-500 text-center leading-relaxed">
+              Dành cho Gmail quản trị ({maskEmail(DAMA2_SUPER_ADMIN_EMAIL)}) để tự động khởi tạo tài khoản Admin, khóa mã hóa AES-256-GCM và cấu hình hệ thống.
+            </p>
+          </div>
+
           <p className="text-xs text-slate-500 text-center pt-2 border-t border-slate-100">
-            Quên mật khẩu? Vui lòng liên hệ Quản trị viên phòng ban để được đặt lại mật khẩu.
+            Quên mật khẩu? Liên hệ Quản trị viên hoặc đăng nhập bằng Gmail quản trị để đặt lại.
           </p>
         </div>
 

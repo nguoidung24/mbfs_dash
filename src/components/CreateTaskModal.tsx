@@ -92,18 +92,8 @@ export function CreateTaskModal({
   );
 
   const potentialReviewers = useMemo(
-    () =>
-      users.filter(
-        (u) =>
-          u.isActive &&
-          (u.uid === currentUser.uid ||
-            u.roles.includes('ADMIN') ||
-            u.roles.includes('TRUONG_PHONG') ||
-            u.roles.includes('PHO_PHONG') ||
-            u.roles.includes('TRUONG_NHOM') ||
-            u.roles.includes('QUAN_LY_DU_AN'))
-      ),
-    [users, currentUser.uid]
+    () => users.filter((u) => u.isActive),
+    [users]
   );
 
   if (!isOpen) return null;

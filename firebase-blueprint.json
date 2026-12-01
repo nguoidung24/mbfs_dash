@@ -141,7 +141,7 @@
         "submissionNote": { "type": "string", "maxLength": 1000 },
         "reviewResult": { "type": "string", "enum": ["CHO_XAC_NHAN", "DA_HOAN_THANH", "CHUA_HOAN_THANH"] },
         "reviewNote": { "type": "string", "maxLength": 1000 },
-        "encryptedTask": { "type": "string", "minLength": 24, "maxLength": 65536, "pattern": "^aes256gcm\\$" },
+        "encryptedTask": { "type": "string", "minLength": 24, "maxLength": 131072, "pattern": "^aes256gcm\\$" },
         "isLocked": { "type": "boolean" },
         "assignmentPeriods": { "type": "array" },
         "participantIds": { "type": "array" },
@@ -254,6 +254,7 @@
         "workingWeekdays": { "type": "array" },
         "holidays": { "type": "array" },
         "extraWorkingDates": { "type": "array" },
+        "encryptedConfig": { "type": "string", "minLength": 24, "maxLength": 32768, "pattern": "^aes256gcm\\$" },
         "departmentId": { "type": "string", "maxLength": 64 },
         "updatedBy": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }

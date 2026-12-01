@@ -30,6 +30,7 @@ import {
   decodeSubtasks,
   decodeTaskAuditLogs,
   deleteSubtask,
+  deleteTaskWithChildren,
   reviewTaskDecision,
   toggleSubtask,
   updateTaskProgressOrSubmit,
@@ -39,7 +40,6 @@ import {
   canCancelTask,
   canEditTaskMetadata,
   canReviewTask,
-  isLeadershipUser,
 } from '../lib/rbac';
 import {
   formatDisplayDate,
@@ -89,6 +89,7 @@ export function TaskDetailDrawer({
     null
   );
   const [reviewNote, setReviewNote] = useState('');
+  const [confirmDeleteTask, setConfirmDeleteTask] = useState(false);
   const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -100,6 +101,7 @@ export function TaskDetailDrawer({
     setCancelRequestNote('');
     setReviewAction(null);
     setReviewNote('');
+    setConfirmDeleteTask(false);
     setSubmitNote('');
 
     let cancelled = false;
@@ -166,7 +168,7 @@ export function TaskDetailDrawer({
   const canApprove = canApproveTask(currentUser, task);
   const canEdit = canEditTaskMetadata(currentUser, task, projects, groups);
   const canCancel = canCancelTask(currentUser, task, projects, groups);
-  const canReopen = task.isLocked && (isLeadershipUser(currentUser) || task.reviewerId === currentUser.uid);
+  const canReopen = task.isLocked;
 
   async function handleSubmitResult(e: React.FormEvent) {
     e.preventDefault();
@@ -294,12 +296,33 @@ export function TaskDetailDrawer({
   }
 
   async function handleDeleteSubtask(subtaskId: string) {
-    if (!task || task.isLocked || busy) return;
+    if (!task || busy) return;
     setActionError('');
     try {
       await deleteSubtask(task, subtaskId);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Không thể xóa đầu việc con.');
+    }
+  }
+
+  async function handleDeleteTask() {
+    if (!task || busy) return;
+    setBusy(true);
+    setActionError('');
+    try {
+      await deleteTaskWithChildren({
+        task,
+        childTasks,
+        actor: currentUser,
+        allUsers: users,
+      });
+      setConfirmDeleteTask(false);
+      onNotify(`Đã xóa công việc ${task.code}.`);
+      onClose();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Không thể xóa công việc.');
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -327,6 +350,36 @@ export function TaskDetailDrawer({
               >
                 <Edit3 className="w-3.5 h-3.5" />
                 Sửa việc
+              </button>
+            )}
+            {confirmDeleteTask ? (
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmDeleteTask(false)}
+                  className="min-h-[36px] px-2.5 py-1.5 text-xs font-medium text-slate-600 border border-slate-200 rounded-lg hover:bg-slate-50"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleDeleteTask}
+                  className="min-h-[36px] px-2.5 py-1.5 text-xs font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50"
+                >
+                  {busy ? 'Đang xóa...' : 'Xác nhận xóa'}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmDeleteTask(true)}
+                className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1.5 text-xs font-medium text-red-700 border border-red-200 bg-red-50 rounded-lg hover:bg-red-100"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Xóa việc
               </button>
             )}
             <button
@@ -490,20 +543,17 @@ export function TaskDetailDrawer({
                 </button>
               )}
 
-              {!task.isLocked &&
-                canReview &&
-                task.submissionStatus === 'DA_NOP' &&
-                task.status === 'CHO_XAC_NHAN' && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => setReviewAction('REJECT')}
-                    className="inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 whitespace-nowrap"
-                  >
-                    <XCircle className="w-3.5 h-3.5" />
-                    Trả lại (Chưa hoàn thành)
-                  </button>
-                )}
+              {canApprove && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setReviewAction('REJECT')}
+                  className="inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 whitespace-nowrap"
+                >
+                  <XCircle className="w-3.5 h-3.5" />
+                  Trả lại (Chưa hoàn thành)
+                </button>
+              )}
 
               {!task.isLocked &&
                 task.status === 'CHO_XAC_NHAN' &&
@@ -833,17 +883,15 @@ export function TaskDetailDrawer({
                           {sub.title}
                         </span>
                       </button>
-                      {!task.isLocked && (
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteSubtask(sub.id)}
-                          aria-label={`Xóa đầu việc con ${sub.title}`}
-                          title="Xóa đầu việc con"
-                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors shrink-0"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSubtask(sub.id)}
+                        aria-label={`Xóa đầu việc con ${sub.title}`}
+                        title="Xóa đầu việc con"
+                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   ))}
                 </div>

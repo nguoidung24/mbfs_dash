@@ -214,6 +214,7 @@ export interface SystemConfig {
   workingWeekdays?: number[];
   holidays?: string[];
   extraWorkingDates?: string[];
+  encryptedConfig?: string;
   departmentId?: string;
   updatedBy?: string;
   updatedAt?: unknown;

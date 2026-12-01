@@ -44,6 +44,7 @@ import {
   createGroupByAdmin,
   deduplicateDuplicateUsersBySuperAdmin,
   deleteGroupByAdmin,
+  deleteUserAccountByAdmin,
   encryptAllExistingDataByAdmin,
   fetchUserEmailForAdmin,
   GoogleDbAdminUser,
@@ -125,6 +126,10 @@ export function AdminView({
   const [deleteGroupTarget, setDeleteGroupTarget] = useState<WorkGroup | null>(null);
   const [deletingGroup, setDeletingGroup] = useState(false);
   const [deleteGroupError, setDeleteGroupError] = useState('');
+
+  const [deleteUserTarget, setDeleteUserTarget] = useState<UserProfile | null>(null);
+  const [deletingUser, setDeletingUser] = useState(false);
+  const [deleteUserError, setDeleteUserError] = useState('');
 
   // Config state
   const [lockHour, setLockHour] = useState(String(config?.lockHour ?? 23));
@@ -208,13 +213,6 @@ export function AdminView({
 
   async function handleDeduplicateUsername(username: string, list: UserProfile[]) {
     setDedupeError('');
-    if (!isDbAdminUnlocked) {
-      onNotify(
-        'Vui lòng mở khóa quyền Quản trị CSDL bằng Gmail quản trị ở tab "Sao lưu & Dữ liệu" trước khi gộp & xóa tài khoản trùng.'
-      );
-      setTab('DATA');
-      return;
-    }
     setDedupingUsername(username);
     try {
       const res = await deduplicateDuplicateUsersBySuperAdmin({
@@ -411,6 +409,26 @@ export function AdminView({
     }
   }
 
+  async function handleDeleteUser() {
+    if (!deleteUserTarget || deletingUser) return;
+    setDeletingUser(true);
+    setDeleteUserError('');
+    try {
+      const removedName = deleteUserTarget.fullName;
+      await deleteUserAccountByAdmin({
+        targetUser: deleteUserTarget,
+        actor: currentUser,
+        allUsers: users,
+      });
+      setDeleteUserTarget(null);
+      onNotify(`Đã xóa tài khoản ${removedName}.`);
+    } catch (err) {
+      setDeleteUserError(err instanceof Error ? err.message : 'Không thể xóa tài khoản.');
+    } finally {
+      setDeletingUser(false);
+    }
+  }
+
   async function handleSaveGroup(e: React.FormEvent) {
     e.preventDefault();
     setGroupModalError('');
@@ -566,13 +584,17 @@ export function AdminView({
         counts.projects +
         counts.tasks +
         counts.subtasks +
+        counts.comments +
+        counts.taskAuditLogs +
         counts.workLogs +
-        counts.unlocks;
+        counts.unlocks +
+        counts.auditLogs +
+        counts.configs;
       if (total === 0) {
         onNotify('Toàn bộ dữ liệu hiện có đã được mã hóa AES-256-GCM đầy đủ.');
       } else {
         onNotify(
-          `Đã mã hóa AES-256-GCM ${total} bản ghi (${counts.tasks} việc, ${counts.subtasks} đầu việc con, ${counts.projects} dự án, ${counts.groups} nhóm, ${counts.workLogs} log work, ${counts.unlocks} mở khóa).`
+          `Đã mã hóa AES-256-GCM ${total} bản ghi (${counts.tasks} việc, ${counts.subtasks} đầu việc con, ${counts.comments} bình luận, ${counts.taskAuditLogs} lịch sử việc, ${counts.projects} dự án, ${counts.groups} nhóm, ${counts.workLogs} log work, ${counts.unlocks} mở khóa, ${counts.auditLogs} nhật ký HT, ${counts.configs} cấu hình).`
         );
       }
     } catch (err) {
@@ -755,11 +777,7 @@ export function AdminView({
                       className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-amber-700 rounded-lg hover:bg-amber-800 disabled:opacity-60 whitespace-nowrap"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      {dedupingUsername === username
-                        ? 'Đang gộp...'
-                        : isDbAdminUnlocked
-                        ? 'Gộp & xóa bản trùng'
-                        : 'Mở khóa Gmail để gộp bản trùng'}
+                      {dedupingUsername === username ? 'Đang gộp...' : 'Gộp & xóa bản trùng'}
                     </button>
                   </div>
                 ))}
@@ -863,6 +881,19 @@ export function AdminView({
                                 Mở
                               </>
                             )}
+                          </button>
+                        )}
+                        {u.uid !== currentUser.uid && u.uid !== 'usr_mbfs_admin' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeleteUserError('');
+                              setDeleteUserTarget(u);
+                            }}
+                            className="inline-flex items-center gap-1 min-h-[36px] px-2.5 py-1.5 text-xs font-medium text-red-700 bg-red-50 rounded-lg"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Xóa
                           </button>
                         )}
                       </div>
@@ -972,6 +1003,19 @@ export function AdminView({
                                   Mở
                                 </>
                               )}
+                            </button>
+                          )}
+                          {u.uid !== currentUser.uid && u.uid !== 'usr_mbfs_admin' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDeleteUserError('');
+                                setDeleteUserTarget(u);
+                              }}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-red-700 hover:underline"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Xóa
                             </button>
                           )}
                         </td>
@@ -1185,7 +1229,7 @@ export function AdminView({
             </div>
           )}
 
-          {/* Google Database Admin Gate (DAMA2) */}
+          {/* Google Database Admin Gate (DAMA2 - Optional Verification) */}
           <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="flex items-start gap-3">
@@ -1194,10 +1238,10 @@ export function AdminView({
                 </div>
                 <div className="space-y-1">
                   <h3 className="text-sm font-semibold text-slate-900">
-                    Xác thực Gmail Quản trị Cơ sở dữ liệu DAMA2
+                    Xác thực Gmail Quản trị Cơ sở dữ liệu DAMA2 (Tùy chọn)
                   </h3>
                   <p className="text-xs text-slate-600 leading-relaxed max-w-2xl">
-                    Chỉ tài khoản Google quản trị hệ thống của phòng ban DAMA2 mới có quyền mở khóa thao tác xuất/nhập Excel và xóa toàn bộ dữ liệu trên máy chủ Firestore.
+                    Mọi tài khoản đang hoạt động đều có thể sao lưu, import Excel, mã hóa và quản trị dữ liệu trực tiếp. Bạn vẫn có thể liên kết thêm Gmail quản trị ({maskEmail(DAMA2_SUPER_ADMIN_EMAIL)}) khi cần xác thực bổ sung.
                   </p>
                 </div>
               </div>
@@ -1220,36 +1264,42 @@ export function AdminView({
                   <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
                   <div className="space-y-0.5">
                     <div>
-                      Đã mở khóa quyền quản trị CSDL bằng Gmail:{' '}
+                      Đã xác thực bổ sung bằng Gmail:{' '}
                       <strong className="font-semibold">{maskEmail(dbAuthUser.email)}</strong>
                     </div>
                     <div className="text-emerald-800">
-                      Bạn đang có quyền xuất/nhập file Excel và quản trị dữ liệu hệ thống DAMA2.
+                      Bạn đang có đầy đủ quyền xuất/nhập file Excel và quản trị dữ liệu hệ thống DAMA2.
                     </div>
                   </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleSignOutGoogleDbAdmin}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    Đăng xuất Gmail
-                  </button>
+                  {isInternalAuthEmail(auth.currentUser?.email) ? (
+                    <button
+                      type="button"
+                      onClick={handleSignOutGoogleDbAdmin}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      Đăng xuất Gmail
+                    </button>
+                  ) : (
+                    <span className="px-2.5 py-1 text-[11px] font-medium text-emerald-800 bg-white border border-emerald-200 rounded-lg">
+                      Đang dùng phiên Google chính
+                    </span>
+                  )}
                 </div>
               </div>
             ) : (
-              <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-start gap-2.5 text-xs text-amber-950 max-w-xl">
-                  <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 text-xs text-slate-700 max-w-xl">
+                  <ShieldCheck className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
                   <div className="space-y-1 leading-relaxed">
-                    <div className="font-semibold">
-                      Quyền quản trị cơ sở dữ liệu đang bị khóa
+                    <div className="font-semibold text-slate-900">
+                      Các công cụ sao lưu, import và mã hóa dữ liệu đã sẵn sàng
                     </div>
                     <div>
-                      Chỉ tài khoản Google quản trị hệ thống ({maskEmail(DAMA2_SUPER_ADMIN_EMAIL)}) mới được phép mở khóa tính năng xuất/nhập Excel và xóa toàn bộ dữ liệu của DAMA2.
+                      Đăng nhập Google (Gmail {maskEmail(DAMA2_SUPER_ADMIN_EMAIL)}) là tùy chọn xác thực bổ sung và không chặn thao tác bên dưới.
                     </div>
                   </div>
                 </div>
@@ -1297,11 +1347,7 @@ export function AdminView({
             </div>
           )}
 
-          <div
-            className={`grid grid-cols-1 lg:grid-cols-2 gap-4 transition-opacity ${
-              isDbAdminUnlocked ? '' : 'opacity-60'
-            }`}
-          >
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {/* Export Excel */}
             <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
               <div className="flex items-start gap-3">
@@ -1319,7 +1365,7 @@ export function AdminView({
               </div>
               <button
                 type="button"
-                disabled={!isDbAdminUnlocked || exporting}
+                disabled={exporting}
                 onClick={handleExportExcel}
                 className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-50"
               >
@@ -1352,7 +1398,7 @@ export function AdminView({
               />
               <button
                 type="button"
-                disabled={!isDbAdminUnlocked || importing}
+                disabled={importing}
                 onClick={() => fileInputRef.current?.click()}
                 className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 disabled:opacity-50"
               >
@@ -1363,11 +1409,7 @@ export function AdminView({
           </div>
 
           {/* Encrypt Existing Plaintext Data (AES-256-GCM) */}
-          <div
-            className={`bg-white border border-blue-200 rounded-xl p-6 space-y-4 transition-opacity ${
-              isDbAdminUnlocked ? '' : 'opacity-60'
-            }`}
-          >
+          <div className="bg-white border border-blue-200 rounded-xl p-6 space-y-4">
             <div className="flex items-start gap-3">
               <div className="w-9 h-9 rounded-lg bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
                 <ShieldCheck className="w-5 h-5" />
@@ -1377,13 +1419,13 @@ export function AdminView({
                   Mã hóa toàn bộ dữ liệu hiện có (AES-256-GCM)
                 </h3>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  Quét và mã hóa bổ sung các bản ghi cũ chưa được mã hóa (công việc, đầu việc con, dự án, nhóm việc, nhật ký làm việc và lý do mở khóa) bằng khóa AES-256-GCM của DAMA2. Dữ liệu mới tạo đã tự động được mã hóa mặc định.
+                  Quét và mã hóa bổ sung toàn bộ các bản ghi cũ chưa được mã hóa (công việc, đầu việc con, bình luận, lịch sử công việc, dự án, nhóm việc, nhật ký làm việc, lý do mở khóa, nhật ký hệ thống và cấu hình) bằng khóa AES-256-GCM của DAMA2. Dữ liệu mới tạo đã tự động được mã hóa mặc định.
                 </p>
               </div>
             </div>
             <button
               type="button"
-              disabled={!isDbAdminUnlocked || encryptingData}
+              disabled={encryptingData}
               onClick={handleEncryptExistingData}
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50"
             >
@@ -1395,11 +1437,7 @@ export function AdminView({
           </div>
 
           {/* Danger Zone: Wipe All Data */}
-          <div
-            className={`bg-white border border-red-200 rounded-xl p-6 space-y-4 transition-opacity ${
-              isDbAdminUnlocked ? '' : 'opacity-60'
-            }`}
-          >
+          <div className="bg-white border border-red-200 rounded-xl p-6 space-y-4">
             <div className="flex items-start gap-3">
               <div className="w-9 h-9 rounded-lg bg-red-50 text-red-700 flex items-center justify-center shrink-0">
                 <AlertTriangle className="w-5 h-5" />
@@ -1415,7 +1453,6 @@ export function AdminView({
             </div>
             <button
               type="button"
-              disabled={!isDbAdminUnlocked}
               onClick={() => {
                 setWipeConfirmText('');
                 setDataError('');
@@ -2079,6 +2116,69 @@ export function AdminView({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete User Confirmation Modal */}
+      {deleteUserTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 text-red-700 font-semibold text-base">
+                <AlertTriangle className="w-5 h-5 shrink-0" />
+                <span>Xác nhận xóa tài khoản nhân sự</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!deletingUser) {
+                    setDeleteUserTarget(null);
+                    setDeleteUserError('');
+                  }
+                }}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {deleteUserError && (
+              <div className="p-3 text-xs text-red-800 bg-red-50 border border-red-200 rounded-lg">
+                {deleteUserError}
+              </div>
+            )}
+
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Bạn có chắc chắn muốn xóa tài khoản của{' '}
+              <strong className="text-slate-900">{deleteUserTarget.fullName}</strong> (
+              <span className="font-mono">
+                {deleteUserTarget.username ? `@${deleteUserTarget.username}` : deleteUserTarget.employeeCode}
+              </span>
+              )? Hồ sơ nhân sự, liên kết Auth và thông tin riêng tư của tài khoản này sẽ bị xóa khỏi hệ thống.
+            </p>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                disabled={deletingUser}
+                onClick={() => {
+                  setDeleteUserTarget(null);
+                  setDeleteUserError('');
+                }}
+                className="px-3.5 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg whitespace-nowrap disabled:opacity-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={deletingUser}
+                onClick={handleDeleteUser}
+                className="px-3.5 py-2 text-xs font-medium text-white bg-red-700 rounded-lg hover:bg-red-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                {deletingUser ? 'Đang xóa...' : 'Xác nhận xóa tài khoản'}
+              </button>
+            </div>
           </div>
         </div>
       )}

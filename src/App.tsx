@@ -43,11 +43,13 @@ import {
   getActiveSpaceId,
   getSystemConfigDocId,
   handleFirestoreError,
+  isInternalAuthEmail,
   OperationType,
 } from './lib/firebase';
 import {
   decodeProjects,
   decodeSystemAuditLogs,
+  decodeSystemConfig,
   decodeTasks,
   decodeUserProfiles,
   decodeWorkGroups,
@@ -60,13 +62,11 @@ import {
   canViewAdminSection,
   getScopedGroups,
   getScopedUsers,
-  getUserScopeTier,
   getVisibleAuditLogs,
   getVisibleProjects,
   getVisibleTasks,
   getVisibleWorkLogs,
   isAdminUser,
-  isLeadershipUser,
 } from './lib/rbac';
 import { AdminView } from './components/AdminView';
 import { AuthScreen, FirstLoginPasswordScreen } from './components/AuthScreen';
@@ -191,12 +191,19 @@ function AppContent() {
     return () => unsub();
   }, [authReady, syncSuspended, currentUser]);
 
-  function handleAuthenticated(res: { user: UserProfile; mustChangePassword: boolean }) {
+  function handleAuthenticated(res: {
+    user: UserProfile;
+    mustChangePassword: boolean;
+    createdNew?: boolean;
+  }) {
     setAuthNotice('');
     setSyncSuspended(false);
     setCurrentUser(res.user);
     setMustChangePassword(res.mustChangePassword);
     setActiveNav('DASHBOARD');
+    if (res.createdNew) {
+      showToast('Đã tự khởi tạo tài khoản Quản trị hệ thống (@mbfs_admin).');
+    }
   }
 
   function resetLoadedCollections() {
@@ -329,7 +336,9 @@ function AppContent() {
       doc(db, 'systemConfigs', cfgDocId),
       (snap) => {
         if (snap.exists()) {
-          setConfig(snap.data() as SystemConfig);
+          decodeSystemConfig(snap.data() as Record<string, unknown>, spaceId).then((decoded) => {
+            if (!cancelled) setConfig(decoded);
+          });
         }
       },
       (err) => handleFirestoreError(err, OperationType.GET, `systemConfigs/${cfgDocId}`)
@@ -362,8 +371,6 @@ function AppContent() {
     };
   }, [authReady, currentUser?.uid, mustChangePassword, syncSuspended]);
 
-  const userTier = useMemo(() => getUserScopeTier(currentUser), [currentUser]);
-
   const visibleProjects = useMemo(
     () => getVisibleProjects(currentUser, projects),
     [currentUser, projects]
@@ -381,8 +388,7 @@ function AppContent() {
 
   const visibleUnlocks = useMemo(() => {
     if (!currentUser) return [];
-    if (isLeadershipUser(currentUser)) return unlocks;
-    return unlocks.filter((ul) => ul.userId === currentUser.uid);
+    return unlocks;
   }, [currentUser, unlocks]);
 
   const visibleAuditLogs = useMemo(
@@ -699,17 +705,19 @@ function AppContent() {
                       @{currentUser.username || currentUser.employeeCode}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUserMenuOpen(false);
-                      setChangePassOpen(true);
-                    }}
-                    className="w-full flex items-center gap-2 px-4 py-2.5 text-xs text-slate-700 hover:bg-slate-50 text-left"
-                  >
-                    <KeyRound className="w-3.5 h-3.5" />
-                    Đổi mật khẩu
-                  </button>
+                  {isInternalAuthEmail(auth.currentUser?.email) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        setChangePassOpen(true);
+                      }}
+                      className="w-full flex items-center gap-2 px-4 py-2.5 text-xs text-slate-700 hover:bg-slate-50 text-left"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      Đổi mật khẩu
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleLogout}
@@ -783,11 +791,8 @@ function AppContent() {
               projects={visibleProjects}
               filterUsers={scopedUsers}
               filterGroups={scopedGroups}
-              hideGroupFilter={
-                userTier === 'STAFF' ||
-                (userTier === 'SCOPE_MANAGER' && scopedGroups.length === 0)
-              }
-              hideAssigneeFilter={userTier === 'STAFF'}
+              hideGroupFilter={false}
+              hideAssigneeFilter={false}
               onSelectTask={(t) => setSelectedTaskId(t.id)}
               onCreateTask={() => {
                 setEditingTask(null);

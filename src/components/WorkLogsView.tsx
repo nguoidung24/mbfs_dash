@@ -15,8 +15,6 @@ import { saveWorkLog, unlockWorkLogDate } from '../lib/firestoreService';
 import {
   canUnlockWorkLog,
   getScopedUsers,
-  getUserScopeTier,
-  isAdminUser,
 } from '../lib/rbac';
 import {
   evaluateWorkCalendarDay,
@@ -70,22 +68,20 @@ export function WorkLogsView({
   const [unlockSaving, setUnlockSaving] = useState(false);
 
   const canUnlock = canUnlockWorkLog(currentUser);
-  const isAdmin = isAdminUser(currentUser);
-  const userTier = getUserScopeTier(currentUser);
 
   const viewableUsers = useMemo(
     () => getScopedUsers(currentUser, users, projects, groups),
     [currentUser, users, projects, groups]
   );
 
-  const canSwitchUser = userTier !== 'STAFF' && viewableUsers.length > 1;
+  const canSwitchUser = viewableUsers.length > 1;
 
   const targetUser = useMemo(
     () => viewableUsers.find((u) => u.uid === selectedUserId) || currentUser,
     [viewableUsers, selectedUserId, currentUser]
   );
 
-  const canEditTarget = targetUser.uid === currentUser.uid || isAdmin;
+  const canEditTarget = Boolean(currentUser && currentUser.isActive);
 
   const dateAccess = useMemo(
     () =>
@@ -94,9 +90,9 @@ export function WorkLogsView({
         selectedDate,
         config,
         unlocks,
-        isAdmin
+        true
       ),
-    [targetUser.uid, selectedDate, config, unlocks, isAdmin]
+    [targetUser.uid, selectedDate, config, unlocks]
   );
 
   const dayLogs = useMemo(
@@ -184,10 +180,6 @@ export function WorkLogsView({
   }
 
   async function handleDeleteLog(log: WorkLog) {
-    if (!dateAccess.canEdit) {
-      setError(dateAccess.reason);
-      return;
-    }
     try {
       await deleteDoc(doc(db, 'workLogs', log.id));
       onNotify('Đã xóa mục nhật ký làm việc.');
@@ -335,7 +327,7 @@ export function WorkLogsView({
             const hrs = workLogs
               .filter((w) => w.userId === targetUser.uid && w.workDate === d)
               .reduce((acc, w) => acc + (Number(w.hours) || 0), 0);
-            const access = evaluateWorkLogDateAccess(targetUser.uid, d, config, unlocks, isAdmin);
+            const access = evaluateWorkLogDateAccess(targetUser.uid, d, config, unlocks, true);
             const calDay = evaluateWorkCalendarDay(d, config);
             const isSelected = d === selectedDate;
             const statusText = !calDay.isWorkingDay
@@ -547,16 +539,14 @@ export function WorkLogsView({
                       <p className="text-xs text-slate-600 leading-relaxed">{log.note}</p>
                     </div>
 
-                    {dateAccess.canEdit && (log.userId === currentUser.uid || isAdmin) && (
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteLog(log)}
-                        className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg hover:bg-red-50 shrink-0"
-                        title="Xóa mục nhật ký"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteLog(log)}
+                      className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg hover:bg-red-50 shrink-0"
+                      title="Xóa mục nhật ký"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
                   </div>
                 );
               })}

@@ -9,7 +9,7 @@ import {
   UserProfile,
 } from '../types/domain';
 import { reviewTaskDecision, updateTaskProgressOrSubmit } from '../lib/firestoreService';
-import { canApproveTask, canReviewTask } from '../lib/rbac';
+import { canApproveTask } from '../lib/rbac';
 import {
   filterTasksByDateRange,
   formatDisplayDate,
@@ -94,19 +94,17 @@ export function KanbanBoard({
       return;
     }
 
-    const isReviewer = canReviewTask(currentUser, task, projects);
-    const isAssignee = task.assigneeId === currentUser.uid;
-
     if (targetStatus === 'HOAN_THANH') {
-      if (task.reviewerId !== currentUser.uid) {
-        setErrorBanner(
-          'Chỉ "Người xác nhận" của công việc mới có thể xác nhận hoàn thành.'
-        );
-        return;
-      }
       if (task.status !== 'CHO_XAC_NHAN' || task.submissionStatus !== 'DA_NOP') {
         setErrorBanner(
           'Công việc phải đi theo các bước: cần nộp kết quả ("Đã nộp - Chờ xác nhận") trước khi xác nhận hoàn thành.'
+        );
+        return;
+      }
+      if (!canApproveTask(currentUser, task)) {
+        const reviewerName = users.find((u) => u.uid === task.reviewerId)?.fullName || 'người xác nhận';
+        setErrorBanner(
+          `Chỉ người có quyền xác nhận (${reviewerName}) mới có thể xác nhận hoàn thành công việc này.`
         );
         return;
       }
@@ -120,12 +118,15 @@ export function KanbanBoard({
     }
 
     if (targetStatus === 'CHUA_HOAN_THANH') {
-      if (!isReviewer) {
-        setErrorBanner('Chỉ cấp trên / người xác nhận mới được trả lại trạng thái "Chưa hoàn thành".');
-        return;
-      }
       if (task.status !== 'CHO_XAC_NHAN' || task.submissionStatus !== 'DA_NOP') {
         setErrorBanner('Chỉ có thể trả lại công việc sau khi đã được nộp kết quả ("Đã nộp - Chờ xác nhận").');
+        return;
+      }
+      if (!canApproveTask(currentUser, task)) {
+        const reviewerName = users.find((u) => u.uid === task.reviewerId)?.fullName || 'người xác nhận';
+        setErrorBanner(
+          `Chỉ người có quyền xác nhận (${reviewerName}) mới có thể trả lại công việc này.`
+        );
         return;
       }
       setPendingTransition({ task, targetStatus });
@@ -134,31 +135,18 @@ export function KanbanBoard({
     }
 
     if (targetStatus === 'CHO_XAC_NHAN') {
-      if (!isAssignee && !isReviewer) {
-        setErrorBanner('Bạn không có quyền nộp kết quả cho công việc này.');
-        return;
-      }
       setPendingTransition({ task, targetStatus });
       setTransitionNote('');
       return;
     }
 
     if (targetStatus === 'HUY_CHO_XAC_NHAN') {
-      if (!isAssignee && !isReviewer) {
-        setErrorBanner('Bạn không có quyền đề nghị hủy bỏ công việc này.');
-        return;
-      }
       setPendingTransition({ task, targetStatus });
       setTransitionNote('');
       return;
     }
 
     // DANG_THUC_HIEN / TAM_HOAN
-    if (!isAssignee && !isReviewer) {
-      setErrorBanner('Bạn không có quyền thay đổi trạng thái công việc này.');
-      return;
-    }
-
     if (targetStatus !== 'DANG_THUC_HIEN' && targetStatus !== 'TAM_HOAN') return;
 
     await updateTaskProgressOrSubmit({
@@ -407,15 +395,8 @@ export function KanbanBoard({
                               </option>
                             )}
                             {MANUAL_KANBAN_TARGETS.filter((st) => {
-                              if (st === 'HOAN_THANH') {
+                              if (st === 'HOAN_THANH' || st === 'CHUA_HOAN_THANH') {
                                 return canApproveTask(currentUser, task);
-                              }
-                              if (st === 'CHUA_HOAN_THANH') {
-                                return (
-                                  canReviewTask(currentUser, task, projects) &&
-                                  task.status === 'CHO_XAC_NHAN' &&
-                                  task.submissionStatus === 'DA_NOP'
-                                );
                               }
                               return true;
                             }).map((st) => (

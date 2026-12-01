@@ -49,6 +49,7 @@ import {
   decodeProjects,
   decodeSubtaskDoc,
   decodeSystemAuditLogs,
+  decodeSystemConfigDoc,
   decodeTaskCommentDoc,
   decodeTasks,
   decodeUserProfiles,
@@ -354,7 +355,9 @@ export async function exportDatabaseToExcel(actor: UserProfile): Promise<void> {
       reason: u.reason,
     }));
 
-    const cfgData = configSnap.exists() ? (configSnap.data() as SystemConfig) : null;
+    const cfgData = configSnap.exists()
+      ? await decodeSystemConfigDoc(configSnap.data() as Record<string, unknown>, spaceKey)
+      : null;
     const configRows = cfgData
       ? [
           {
@@ -439,6 +442,7 @@ export async function exportDatabaseToExcel(actor: UserProfile): Promise<void> {
       'priority',
       'startDate',
       'dueDate',
+      'cancelledDate',
       'estimatedHours',
       'labels',
       'status',
@@ -841,10 +845,10 @@ export async function importDatabaseFromExcel(
       .slice(0, 50)
       .map((u) => resolveImportedUserId(u));
 
-    const encryptedGroup = await encryptJsonPayload(spaceKey, { name, description });
+    const encryptedGroup = await encryptJsonPayload(spaceKey, { code, name, description });
     const payload = {
       id,
-      code,
+      code: ENCRYPTED_PLACEHOLDER,
       name: ENCRYPTED_PLACEHOLDER,
       description: '',
       encryptedGroup,
@@ -895,21 +899,28 @@ export async function importDatabaseFromExcel(
     const mappedCreator = rawCreator ? resolveImportedUserId(rawCreator) : actor.uid;
     const createdBy = activeUserIds.has(mappedCreator) ? mappedCreator : actor.uid;
 
-    const encryptedProject = await encryptJsonPayload(spaceKey, { name, description });
+    const encryptedProject = await encryptJsonPayload(spaceKey, {
+      code,
+      name,
+      description,
+      startDate,
+      expectedEndDate,
+      labels,
+    });
     const existing = existingProjectsMap.get(id);
     if (existing) {
       projectOps.push((b) =>
         b.update(doc(db, 'projects', id), {
-          code,
+          code: ENCRYPTED_PLACEHOLDER,
           name: ENCRYPTED_PLACEHOLDER,
           description: '',
           encryptedProject,
-          startDate,
-          expectedEndDate,
+          startDate: '',
+          expectedEndDate: '',
           status,
           pmId,
           memberIds,
-          labels,
+          labels: [],
           updatedAt: serverTimestamp(),
         })
       );
@@ -917,16 +928,16 @@ export async function importDatabaseFromExcel(
       projectOps.push((b) =>
         b.set(doc(db, 'projects', id), {
           id,
-          code,
+          code: ENCRYPTED_PLACEHOLDER,
           name: ENCRYPTED_PLACEHOLDER,
           description: '',
           encryptedProject,
-          startDate,
-          expectedEndDate,
+          startDate: '',
+          expectedEndDate: '',
           status,
           pmId,
           memberIds,
-          labels,
+          labels: [],
           createdBy,
           departmentId: spaceId,
           createdAt: serverTimestamp(),
@@ -956,15 +967,11 @@ export async function importDatabaseFromExcel(
   const taskRows = readSheet('CongViec');
   const taskOps: Array<(b: WriteBatch) => void> = [];
   const validTaskIds = new Set<string>(existingTasksMap.keys());
+  const { dateStr: todayStr, dateNum: todayNum } = getVietnamNowParts();
 
   for (const row of taskRows) {
     const id = scopeIdForSpace(str(row.id, 128), 'tsk', spaceId);
     const existing = existingTasksMap.get(id);
-    if (existing?.isLocked) {
-      summary.skippedLockedTasks += 1;
-      validTaskIds.add(id);
-      continue;
-    }
 
     const code = str(row.code, 32) || id.slice(0, 16).toUpperCase();
     const title = str(row.title, 200) || code;
@@ -1019,10 +1026,19 @@ export async function importDatabaseFromExcel(
     ).slice(0, 50);
 
     const encryptedFields = await buildEncryptedTaskFields(spaceKey, {
+      code,
       title,
       description,
       submissionNote,
       reviewNote,
+      startDate,
+      dueDate,
+      cancelledDate,
+      estimatedHours,
+      labels,
+      assignmentPeriods: existing?.assignmentPeriods || [
+        { userId: assigneeId, fromDate: startDate || todayStr },
+      ],
     });
 
     if (existing) {
@@ -1035,11 +1051,6 @@ export async function importDatabaseFromExcel(
           reviewerId,
           parentTaskId,
           priority,
-          startDate,
-          dueDate,
-          ...(cancelledDate ? { cancelledDate } : {}),
-          estimatedHours,
-          labels,
           status,
           submissionStatus,
           reviewResult,
@@ -1052,7 +1063,6 @@ export async function importDatabaseFromExcel(
       taskOps.push((b) =>
         b.set(doc(db, 'tasks', id), {
           id,
-          code,
           ...encryptedFields,
           projectId,
           groupId,
@@ -1061,11 +1071,6 @@ export async function importDatabaseFromExcel(
           reviewerId,
           parentTaskId,
           priority,
-          startDate,
-          dueDate,
-          ...(cancelledDate ? { cancelledDate } : {}),
-          estimatedHours,
-          labels,
           status,
           submissionStatus,
           reviewResult,
@@ -1168,7 +1173,6 @@ export async function importDatabaseFromExcel(
   // 7. MoKhoaLogWork (WorkLogUnlocks - encrypted) + auto-unlocks for historical WorkLogs being restored
   const unlockRows = readSheet('MoKhoaLogWork');
   const workLogRows = readSheet('NhatKyLamViec');
-  const { dateNum: todayNum } = getVietnamNowParts();
 
   const ulOps: Array<(b: WriteBatch) => void> = [];
   const coveredUnlockKeys = new Set<string>(existingUlIds);
@@ -1185,13 +1189,16 @@ export async function importDatabaseFromExcel(
     const unlockedBy = activeUserIds.has(mappedUnlockedBy) ? mappedUnlockedBy : actor.uid;
     const reason = str(row.reason, 500);
     const safeReason = reason.length >= 3 ? reason : 'Khôi phục từ bản sao lưu Excel';
-    const encryptedUnlock = await encryptJsonPayload(spaceKey, { reason: safeReason });
+    const encryptedUnlock = await encryptJsonPayload(spaceKey, {
+      workDate,
+      reason: safeReason,
+    });
 
     ulOps.push((b) =>
       b.set(doc(db, 'workLogUnlocks', id), {
         id,
         userId,
-        workDate,
+        workDate: '1970-01-01',
         unlockedBy,
         reason: ENCRYPTED_PLACEHOLDER,
         encryptedUnlock,
@@ -1212,12 +1219,15 @@ export async function importDatabaseFromExcel(
     const key = `${userId}_${workDate}`.slice(0, 128);
     if (workDateNum < todayNum && !coveredUnlockKeys.has(key)) {
       const autoReason = 'Khôi phục nhật ký làm việc từ file Excel';
-      const encryptedUnlock = await encryptJsonPayload(spaceKey, { reason: autoReason });
+      const encryptedUnlock = await encryptJsonPayload(spaceKey, {
+        workDate,
+        reason: autoReason,
+      });
       ulOps.push((b) =>
         b.set(doc(db, 'workLogUnlocks', key), {
           id: key,
           userId,
-          workDate,
+          workDate: '1970-01-01',
           unlockedBy: actor.uid,
           reason: ENCRYPTED_PLACEHOLDER,
           encryptedUnlock,
@@ -1259,14 +1269,22 @@ export async function importDatabaseFromExcel(
       ])
     ).slice(0, 30);
 
-    const encryptedWorkLog = await encryptJsonPayload(spaceKey, { note });
+    const encryptedWorkLog = await encryptJsonPayload(spaceKey, {
+      workDate,
+      workDateNum,
+      hours,
+      progressPercent,
+      note,
+    });
     if (existingWlIds.has(id)) {
       wlOps.push((b) =>
         b.update(doc(db, 'workLogs', id), {
           taskId,
           projectId,
-          hours,
-          progressPercent,
+          workDate: '1970-01-01',
+          workDateNum: 19700101,
+          hours: 1,
+          progressPercent: 0,
           note: ENCRYPTED_PLACEHOLDER,
           encryptedWorkLog,
           viewerIds,
@@ -1280,10 +1298,10 @@ export async function importDatabaseFromExcel(
           userId,
           taskId,
           projectId,
-          workDate,
-          workDateNum,
-          hours,
-          progressPercent,
+          workDate: '1970-01-01',
+          workDateNum: 19700101,
+          hours: 1,
+          progressPercent: 0,
           note: ENCRYPTED_PLACEHOLDER,
           encryptedWorkLog,
           viewerIds,
@@ -1299,7 +1317,7 @@ export async function importDatabaseFromExcel(
     await runBatchOps(wlOps);
   }
 
-  // 9. CauHinh (SystemConfig)
+  // 9. CauHinh (SystemConfig - encrypted)
   const cfgRows = readSheet('CauHinh');
   if (cfgRows.length > 0) {
     const c = cfgRows[0];
@@ -1310,18 +1328,38 @@ export async function importDatabaseFromExcel(
       parsedWeekdays.length > 0
         ? Array.from(new Set(parsedWeekdays)).sort((a, b) => a - b)
         : [...DEFAULT_WORKING_WEEKDAYS];
+    const lockHour = Math.min(23, Math.max(0, Number(c.lockHour) || 23));
+    const lockMinute = Math.min(59, Math.max(0, Number(c.lockMinute) || 59));
+    const reminderHour = Math.min(23, Math.max(0, Number(c.reminderHour) || 17));
+    const reminderMinute = Math.min(59, Math.max(0, Number(c.reminderMinute) || 30));
+    const timezone = str(c.timezone, 40) || 'Asia/Ho_Chi_Minh';
+    const defaultLabels = splitList(c.defaultLabels).slice(0, 30);
+    const holidays = splitList(c.holidays).slice(0, 120);
+    const extraWorkingDates = splitList(c.extraWorkingDates).slice(0, 120);
+    const encryptedConfig = await encryptJsonPayload(spaceKey, {
+      lockHour,
+      lockMinute,
+      reminderHour,
+      reminderMinute,
+      timezone,
+      defaultLabels,
+      workingWeekdays,
+      holidays,
+      extraWorkingDates,
+    });
     const cfgOps: Array<(b: WriteBatch) => void> = [
       (b) =>
         b.set(doc(db, 'systemConfigs', cfgId), {
-          lockHour: Math.min(23, Math.max(0, Number(c.lockHour) || 23)),
-          lockMinute: Math.min(59, Math.max(0, Number(c.lockMinute) || 59)),
-          reminderHour: Math.min(23, Math.max(0, Number(c.reminderHour) || 17)),
-          reminderMinute: Math.min(59, Math.max(0, Number(c.reminderMinute) || 30)),
-          timezone: str(c.timezone, 40) || 'Asia/Ho_Chi_Minh',
-          defaultLabels: splitList(c.defaultLabels).slice(0, 30),
-          workingWeekdays,
-          holidays: splitList(c.holidays).slice(0, 120),
-          extraWorkingDates: splitList(c.extraWorkingDates).slice(0, 120),
+          lockHour: 0,
+          lockMinute: 0,
+          reminderHour: 0,
+          reminderMinute: 0,
+          timezone: ENCRYPTED_PLACEHOLDER,
+          defaultLabels: [],
+          workingWeekdays: [],
+          holidays: [],
+          extraWorkingDates: [],
+          encryptedConfig,
           departmentId: spaceId,
           updatedBy: actor.uid,
           updatedAt: serverTimestamp(),
