@@ -12,7 +12,6 @@ import {
   User,
 } from 'lucide-react';
 import { UserProfile } from '../types/domain';
-import { DAMA2_SUPER_ADMIN_EMAIL, maskEmail } from '../lib/firebase';
 import {
   changeOwnPassword,
   loginOrCreateAdminWithGoogle,
@@ -94,20 +93,14 @@ export function AuthScreen({
           <div className="w-9 h-9 rounded-lg bg-blue-700 text-white flex items-center justify-center">
             <Building2 className="w-5 h-5" />
           </div>
-          <span className="text-xl font-bold tracking-tight">Quản Trị Công Việc</span>
+          <span className="text-xl font-bold tracking-tight uppercase">QUẢN TRỊ CÔNG VIỆC</span>
         </div>
-        <p className="mt-2 text-center text-sm text-slate-600">
-          Hệ thống điều hành nghiệp vụ & theo dõi tiến độ nội bộ phòng ban
-        </p>
       </div>
 
       <div className="mt-7 sm:mx-auto sm:w-full sm:max-w-md space-y-4">
         <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-6">
           <div className="space-y-1">
-            <h1 className="text-lg font-semibold text-slate-900">Đăng nhập hệ thống</h1>
-            <p className="text-xs text-slate-500">
-              Đăng nhập bằng tài khoản nội bộ hoặc tự khởi tạo tài khoản Admin bằng Google quản trị.
-            </p>
+            <h1 className="text-lg font-semibold text-slate-900 text-center">Đăng nhập hệ thống</h1>
           </div>
 
           {notice && (
@@ -199,12 +192,9 @@ export function AuthScreen({
               <span>
                 {googleLoading
                   ? 'Đang tạo & đăng nhập Admin...'
-                  : 'Tự tạo & đăng nhập Admin bằng Google'}
+                  : 'Đăng nhập Admin'}
               </span>
             </button>
-            <p className="text-[11px] text-slate-500 text-center leading-relaxed">
-              Dành cho Gmail quản trị ({maskEmail(DAMA2_SUPER_ADMIN_EMAIL)}) để tự động khởi tạo tài khoản Admin, khóa mã hóa AES-256-GCM và cấu hình hệ thống.
-            </p>
           </div>
 
           <p className="text-xs text-slate-500 text-center pt-2 border-t border-slate-100">
