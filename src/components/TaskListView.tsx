@@ -335,13 +335,12 @@ export function TaskListView({
       {/* Kanban or Table View */}
       {viewMode === 'KANBAN' && currentUser && onNotify ? (
         <KanbanBoard
-          tasks={status === 'HUY' ? filtered : filtered.filter((t) => t.status !== 'HUY')}
+          tasks={filtered}
           users={users}
           filterUsers={selectableUsers}
           projects={projects}
           currentUser={currentUser}
           hideFilters
-          includeCancelledColumn={status === 'HUY'}
           onSelectTask={onSelectTask}
           onNotify={onNotify}
         />

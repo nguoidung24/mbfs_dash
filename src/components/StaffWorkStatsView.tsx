@@ -4,7 +4,6 @@ import {
   CalendarClock,
   CheckCircle2,
   Clock,
-  ExternalLink,
   ListChecks,
   RotateCcw,
   Settings2,
@@ -467,22 +466,6 @@ export function StaffWorkStatsView({
   const selectedDayTotalHours = selectedDayRow?.totalHours ?? 0;
   const selectedDayCompletedHours = selectedDayRow?.completedHours ?? 0;
 
-  const selectedDayTaskAggregates = useMemo(() => {
-    const items = selectedDayRow?.taskBreakdown || [];
-    return items.map((tb) => {
-      const proj = tb.task.projectId
-        ? projects.find((p) => p.id === tb.task.projectId)
-        : undefined;
-      return {
-        taskId: tb.taskId,
-        task: tb.task,
-        project: proj,
-        totalHours: tb.hours,
-        isCompleted: tb.isCompleted,
-      };
-    });
-  }, [selectedDayRow, projects]);
-
   const selectedDayScheduledTasks = useMemo(() => {
     const results: Array<{ task: TaskItem; interval: TaskUserInterval }> = [];
     for (const t of projectFilteredTasks) {
@@ -494,6 +477,8 @@ export function StaffWorkStatsView({
     return results;
   }, [projectFilteredTasks, selectedStaff.uid, selectedDayStr]);
 
+  const isTodayPreset =
+    normalizedFrom === presets.today.from && normalizedTo === presets.today.to;
   const isThisWeek =
     normalizedFrom === presets.thisWeek.from && normalizedTo === presets.thisWeek.to;
   const isThisMonth =
@@ -547,6 +532,18 @@ export function StaffWorkStatsView({
           {/* Date presets + date pickers */}
           <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 text-xs">
             <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto no-scrollbar max-w-full">
+              <button
+                type="button"
+                onClick={() => {
+                  setFromDate(presets.today.from);
+                  setToDate(presets.today.to);
+                }}
+                className={`px-2.5 py-1.5 sm:py-1 text-xs font-medium rounded-md whitespace-nowrap shrink-0 ${
+                  isTodayPreset ? 'bg-white text-blue-800 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Hôm nay
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -1300,103 +1297,9 @@ export function StaffWorkStatsView({
               </div>
             </div>
 
-            <div className="p-4 sm:p-5 space-y-5">
-              {/* Part A: Task Estimated Hours on Selected Day */}
-              <div className="space-y-3">
-                <div className="flex items-center justify-between text-xs font-semibold text-slate-800">
-                  <span>
-                    Thời gian theo công việc đến hạn / hoàn thành ({selectedDayTaskAggregates.length})
-                  </span>
-                  <span className="text-slate-500 font-normal tabular-nums">
-                    HT {selectedDayCompletedHours.toFixed(1)}h / {selectedDayTotalHours.toFixed(1)}h
-                  </span>
-                </div>
-
-                {selectedDayTaskAggregates.length === 0 ? (
-                  <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600 leading-relaxed">
-                    {selectedDayScheduledTasks.length > 0
-                      ? `Các công việc có lịch trong ngày ${formatDisplayDate(selectedDayStr)} được liệt kê ở mục bên dưới (giờ ước lượng được cộng dồn vào ngày hạn hoàn thành của từng việc để tránh tính trùng).`
-                      : !selectedDayInfo.isWorkingDay
-                      ? `${formatDisplayDate(selectedDayStr)} là ${selectedDayInfo.label.toLowerCase()} theo cấu hình phòng ban.`
-                      : selectedDayStr > todayStr
-                      ? `Ngày ${formatDisplayDate(selectedDayStr)} chưa tới.`
-                      : `${selectedStaff.fullName} không có công việc nào đến hạn hoặc hoàn thành trong ngày ${formatDisplayDate(selectedDayStr)}.`}
-                  </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    {selectedDayTaskAggregates.map((item) => {
-                      const sharePct =
-                        selectedDayTotalHours > 0
-                          ? Math.round((item.totalHours / selectedDayTotalHours) * 100)
-                          : 0;
-                      return (
-                        <div
-                          key={item.taskId}
-                          className="border border-slate-200 rounded-lg p-3.5 space-y-2 bg-white"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0 space-y-0.5">
-                              <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                                <span className="font-mono font-semibold text-blue-700">
-                                  {item.task.code}
-                                </span>
-                                <span className="text-slate-300" aria-hidden="true">·</span>
-                                <TaskStatusLabel task={item.task} />
-                                <span className="text-slate-300" aria-hidden="true">·</span>
-                                <span className="text-slate-500 truncate">
-                                  {item.project
-                                    ? `[${item.project.code}] ${item.project.name}`
-                                    : 'Việc thường xuyên'}
-                                </span>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => onSelectTask(item.task)}
-                                className="text-sm font-medium text-slate-900 hover:text-blue-700 text-left inline-flex items-start gap-1 group"
-                              >
-                                <span>{item.task.title}</span>
-                                <ExternalLink className="w-3.5 h-3.5 mt-1 text-slate-400 group-hover:text-blue-700 shrink-0" />
-                              </button>
-                            </div>
-
-                            <div className="text-right shrink-0">
-                              <div
-                                className={`text-sm font-semibold tabular-nums ${
-                                  item.isCompleted ? 'text-emerald-700' : 'text-blue-800'
-                                }`}
-                              >
-                                {item.totalHours.toFixed(1)} giờ
-                              </div>
-                              <div className="text-[11px] text-slate-500 tabular-nums">
-                                {item.isCompleted ? 'Đã hoàn thành' : 'Ước lượng'} · {sharePct}%
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* Share bar */}
-                          <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
-                            <div
-                              className={`h-full rounded-full ${
-                                item.isCompleted ? 'bg-emerald-600' : 'bg-blue-700'
-                              }`}
-                              style={{ width: `${sharePct}%` }}
-                            />
-                          </div>
-
-                          {(item.task.submissionNote || item.task.reviewNote || item.task.description) && (
-                            <div className="text-xs text-slate-600 bg-slate-50 rounded px-2.5 py-1.5 leading-relaxed line-clamp-2">
-                              {item.task.submissionNote || item.task.reviewNote || item.task.description}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Part B: Tasks scheduled/due on this day */}
-              <div className="border-t border-slate-200 pt-4 space-y-2.5">
+            <div className="p-4 sm:p-5 space-y-3">
+              {/* Tasks scheduled/due on this day */}
+              <div className="space-y-2.5">
                 <div className="flex items-center justify-between text-xs font-semibold text-slate-800">
                   <span>
                     Công việc được giao có lịch trong ngày ({selectedDayScheduledTasks.length})

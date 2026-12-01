@@ -304,6 +304,5 @@ export const KANBAN_COLUMNS: EffectiveTaskStatus[] = [
   'CHO_XAC_NHAN',
   'CHUA_HOAN_THANH',
   'HOAN_THANH',
-  'HUY_CHO_XAC_NHAN',
-  'TAM_HOAN',
+  'HUY',
 ];
