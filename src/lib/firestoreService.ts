@@ -4664,6 +4664,9 @@ export async function wipeAllDepartmentData(actor: UserProfile): Promise<{
   deletedDocs: number;
   normalizedAdmin: UserProfile;
 }> {
+  if (!isAdminUser(actor)) {
+    throw new Error('Chỉ Quản trị hệ thống mới có quyền xóa toàn bộ dữ liệu.');
+  }
   let deletedDocs = 0;
   const spaceId = getActiveSpaceId();
   const cfgId = getSystemConfigDocId();
@@ -5177,6 +5180,9 @@ export async function encryptAllExistingDataByAdmin(
   auditLogs: number;
   configs: number;
 }> {
+  if (!isAdminUser(actor)) {
+    throw new Error('Chỉ Quản trị hệ thống mới có quyền mã hóa lại toàn bộ dữ liệu.');
+  }
   const spaceId = getActiveSpaceId();
   const cfgId = getSystemConfigDocId();
   const spaceKey = await getOrInitSpaceAesKey(spaceId);

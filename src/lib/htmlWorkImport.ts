@@ -32,6 +32,7 @@ import {
   normalizeUsername,
   runBatchOps,
 } from './firestoreService';
+import { isAdminUser } from './rbac';
 import { dateStrToNum, formatDisplayDate, getVietnamNowParts } from './time';
 
 export const MAX_HTML_IMPORT_BYTES = 15 * 1024 * 1024;
@@ -633,6 +634,9 @@ export async function importWorkScheduleFromHtml(params: {
   projects: Project[];
 }): Promise<HtmlImportResult> {
   const { parsed, options, actor, groups, projects } = params;
+  if (!isAdminUser(actor)) {
+    throw new Error('Chỉ Quản trị hệ thống mới có quyền import dữ liệu bảng công việc.');
+  }
   const spaceId = getActiveSpaceId();
   const spaceKey = await getOrInitSpaceAesKey(spaceId);
   const { dateNum: todayNum } = getVietnamNowParts();

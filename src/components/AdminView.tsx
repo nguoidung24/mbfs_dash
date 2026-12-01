@@ -72,7 +72,12 @@ import {
   toggleUserLockByAdmin,
   wipeAllDepartmentData,
 } from '../lib/firestoreService';
-import { canConfigureWorkCalendar, canManageGroups, canManageUsers } from '../lib/rbac';
+import {
+  canConfigureWorkCalendar,
+  canManageGroups,
+  canManageUsers,
+  isAdminUser,
+} from '../lib/rbac';
 import { formatDisplayDate, formatTimestamp, getNormalizedWorkingWeekdays } from '../lib/time';
 import { WorkCalendarConfigPanel } from './WorkCalendarConfigPanel';
 
@@ -103,7 +108,14 @@ export function AdminView({
 }: AdminViewProps) {
   const [tab, setTab] = useState<'USERS' | 'GROUPS' | 'CONFIG' | 'DATA' | 'AUDIT'>('USERS');
   const isAdmin = canManageUsers(currentUser);
+  const isSystemAdmin = isAdminUser(currentUser);
   const canEditGroups = canManageGroups(currentUser);
+
+  useEffect(() => {
+    if (!isSystemAdmin && (tab === 'DATA' || tab === 'AUDIT')) {
+      setTab('USERS');
+    }
+  }, [isSystemAdmin, tab]);
 
   // User modal
   const [userModalOpen, setUserModalOpen] = useState(false);
@@ -866,7 +878,7 @@ export function AdminView({
             <Settings className="w-3.5 h-3.5" />
             {canConfigureWorkCalendar(currentUser) ? 'Cấu hình & Lịch làm việc' : 'Cấu hình hệ thống'}
           </button>
-          {isAdmin && (
+          {isSystemAdmin && (
             <button
               type="button"
               onClick={() => setTab('DATA')}
@@ -878,15 +890,17 @@ export function AdminView({
               Sao lưu & Dữ liệu
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => setTab('AUDIT')}
-            className={`px-3 py-2 sm:py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 ${
-              tab === 'AUDIT' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
-            }`}
-          >
-            Nhật ký hệ thống ({auditLogs.length})
-          </button>
+          {isSystemAdmin && (
+            <button
+              type="button"
+              onClick={() => setTab('AUDIT')}
+              className={`px-3 py-2 sm:py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 ${
+                tab === 'AUDIT' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+              }`}
+            >
+              Nhật ký hệ thống ({auditLogs.length})
+            </button>
+          )}
         </div>
 
         {isAdmin && tab === 'USERS' && (
@@ -1402,7 +1416,7 @@ export function AdminView({
         </div>
       )}
 
-      {tab === 'DATA' && isAdmin && (
+      {tab === 'DATA' && isSystemAdmin && (
         <div className="space-y-4">
           {dataError && (
             <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
@@ -1710,7 +1724,7 @@ export function AdminView({
         </div>
       )}
 
-      {tab === 'AUDIT' && (
+      {tab === 'AUDIT' && isSystemAdmin && (
         <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
           {auditLogs.length === 0 ? (
             <div className="py-10 px-6 text-center text-sm text-slate-500">
