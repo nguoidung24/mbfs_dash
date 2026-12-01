@@ -155,7 +155,6 @@ export function TaskDetailDrawer({
 
   const creator = users.find((u) => u.uid === task.creatorId);
   const assignee = users.find((u) => u.uid === task.assigneeId);
-  const submitter = task.submitterId ? users.find((u) => u.uid === task.submitterId) : null;
   const reviewer = users.find((u) => u.uid === task.reviewerId);
   const project = task.projectId ? projects.find((p) => p.id === task.projectId) : null;
   const group = groups.find((g) => g.id === task.groupId);
@@ -511,18 +510,6 @@ export function TaskDetailDrawer({
                   </button>
                 )}
 
-              {!task.isLocked &&
-                isAssignee &&
-                !canSubmit &&
-                task.submitterId &&
-                task.status !== 'CHO_XAC_NHAN' &&
-                task.status !== 'HUY' &&
-                task.status !== 'HUY_CHO_XAC_NHAN' && (
-                  <span className="text-[11px] text-slate-500">
-                    Chỉ người phụ trách nộp ({submitter?.fullName || 'được chỉ định'}) mới có thể nộp công việc này
-                  </span>
-                )}
-
               {!task.isLocked && canReview && task.status === 'HUY_CHO_XAC_NHAN' && (
                 <>
                   <button
@@ -772,14 +759,6 @@ export function TaskDetailDrawer({
                     {assignee?.fullName || '—'}
                   </div>
                 </div>
-                {task.submitterId && (
-                  <div>
-                    <div className="text-slate-500">Người phụ trách nộp</div>
-                    <div className="font-medium text-blue-700 mt-0.5">
-                      {submitter?.fullName || '—'}
-                    </div>
-                  </div>
-                )}
                 <div>
                   <div className="text-slate-500">Người giao việc</div>
                   <div className="font-medium text-slate-900 mt-0.5">

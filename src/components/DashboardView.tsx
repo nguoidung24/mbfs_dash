@@ -93,7 +93,7 @@ export function DashboardView({
   scopedUsers,
   allUsers,
   groups,
-  workLogs,
+  workLogs: _workLogs,
   onSelectTask,
   onNavigateList,
   onCreateTask,
@@ -159,41 +159,6 @@ export function DashboardView({
     assigneeId,
   ]);
 
-  const scopedWorkLogs = useMemo(() => {
-    const rawFrom = fromDate.trim();
-    const rawTo = toDate.trim();
-    const hasBoth = Boolean(rawFrom && rawTo);
-    const effFrom = hasBoth && rawFrom > rawTo ? rawTo : rawFrom;
-    const effTo = hasBoth && rawFrom > rawTo ? rawFrom : rawTo;
-    const scopedTaskIds = new Set(scopedTasks.map((t) => t.id));
-
-    return workLogs.filter((wl) => {
-      if (effFrom && wl.workDate < effFrom) return false;
-      if (effTo && wl.workDate > effTo) return false;
-      if (showUserFilter && assigneeId !== 'ALL' && wl.userId !== assigneeId) return false;
-      if (projectId === 'REGULAR' && wl.projectId) return false;
-      if (projectId !== 'ALL' && projectId !== 'REGULAR' && wl.projectId !== projectId) {
-        return false;
-      }
-      if (showGroupFilter && groupId !== 'ALL' && !scopedTaskIds.has(wl.taskId)) {
-        const taskOwner = allUsers.find((u) => u.uid === wl.userId);
-        if (!taskOwner || taskOwner.groupId !== groupId) return false;
-      }
-      return true;
-    });
-  }, [
-    workLogs,
-    fromDate,
-    toDate,
-    showUserFilter,
-    assigneeId,
-    projectId,
-    showGroupFilter,
-    groupId,
-    scopedTasks,
-    allUsers,
-  ]);
-
   const stats = useMemo(() => {
     const nonCancelled = scopedTasks.filter((t) => t.status !== 'HUY');
     const cancelledCount = scopedTasks.length - nonCancelled.length;
@@ -221,13 +186,17 @@ export function DashboardView({
     const completionRate =
       nonCancelled.length > 0 ? Math.round((completedCount / nonCancelled.length) * 100) : 0;
 
-    const totalLoggedHours = Math.round(
-      scopedWorkLogs.reduce((sum, w) => sum + (Number(w.hours) || 0), 0) * 10
-    ) / 10;
+    const totalEstimatedHours =
+      Math.round(
+        nonCancelled.reduce((sum, t) => sum + (Number(t.estimatedHours) || 0), 0) * 10
+      ) / 10;
 
-    const totalEstimatedHours = Math.round(
-      nonCancelled.reduce((sum, t) => sum + (Number(t.estimatedHours) || 0), 0) * 10
-    ) / 10;
+    const completedHours =
+      Math.round(
+        nonCancelled
+          .filter((t) => t.status === 'HOAN_THANH')
+          .reduce((sum, t) => sum + (Number(t.estimatedHours) || 0), 0) * 10
+      ) / 10;
 
     return {
       total: scopedTasks.length,
@@ -241,10 +210,10 @@ export function DashboardView({
       overdueCount,
       urgentOpenCount,
       completionRate,
-      totalLoggedHours,
       totalEstimatedHours,
+      completedHours,
     };
-  }, [scopedTasks, scopedWorkLogs, currentUser, projects, groups]);
+  }, [scopedTasks, currentUser, projects, groups]);
 
   const systemHealth = useMemo(() => {
     const activeAccounts = allUsers.filter((u) => u.isActive && u.authUid).length;
@@ -351,15 +320,13 @@ export function DashboardView({
     const visibleDays = days.length > 10 ? days.slice(-10) : days.length > 0 ? days : [today];
 
     const buckets = visibleDays.map((d) => {
-      const dueCount = scopedTasks.filter((t) => t.dueDate === d && t.status !== 'HUY').length;
-      const doneCount = scopedTasks.filter(
-        (t) => t.dueDate === d && t.status === 'HOAN_THANH'
-      ).length;
-      const hours = Math.round(
-        scopedWorkLogs
-          .filter((w) => w.workDate === d)
-          .reduce((s, w) => s + (Number(w.hours) || 0), 0) * 10
-      ) / 10;
+      const dueTasks = scopedTasks.filter((t) => t.dueDate === d && t.status !== 'HUY');
+      const dueCount = dueTasks.length;
+      const doneCount = dueTasks.filter((t) => t.status === 'HOAN_THANH').length;
+      const hours =
+        Math.round(
+          dueTasks.reduce((s, t) => s + (Number(t.estimatedHours) || 0), 0) * 10
+        ) / 10;
       const parts = d.split('-');
       return {
         dateStr: d,
@@ -372,7 +339,7 @@ export function DashboardView({
 
     const maxBar = Math.max(1, ...buckets.map((b) => Math.max(b.dueCount, Math.ceil(b.hours))));
     return { buckets, maxBar };
-  }, [fromDate, toDate, scopedTasks, scopedWorkLogs]);
+  }, [fromDate, toDate, scopedTasks]);
 
   // Group breakdown (filtered to `groups` in scope)
   const groupRows = useMemo(() => {
@@ -380,16 +347,20 @@ export function DashboardView({
       const gTasks = scopedTasks.filter((t) => t.groupId === g.id && t.status !== 'HUY');
       const done = gTasks.filter((t) => t.status === 'HOAN_THANH').length;
       const overdue = gTasks.filter((t) => isTaskOverdue(t)).length;
-      const gTaskIds = new Set(gTasks.map((t) => t.id));
-      const hours = Math.round(
-        scopedWorkLogs
-          .filter((w) => gTaskIds.has(w.taskId))
-          .reduce((s, w) => s + (Number(w.hours) || 0), 0) * 10
-      ) / 10;
+      const hours =
+        Math.round(
+          gTasks.reduce((s, t) => s + (Number(t.estimatedHours) || 0), 0) * 10
+        ) / 10;
+      const completedHours =
+        Math.round(
+          gTasks
+            .filter((t) => t.status === 'HOAN_THANH')
+            .reduce((s, t) => s + (Number(t.estimatedHours) || 0), 0) * 10
+        ) / 10;
       const pct = gTasks.length > 0 ? Math.round((done / gTasks.length) * 100) : 0;
-      return { group: g, total: gTasks.length, done, overdue, hours, pct };
+      return { group: g, total: gTasks.length, done, overdue, hours, completedHours, pct };
     });
-  }, [groups, scopedTasks, scopedWorkLogs]);
+  }, [groups, scopedTasks]);
 
   // Project breakdown (projects in scope + regular tasks bucket)
   const projectRows = useMemo(() => {
@@ -398,12 +369,16 @@ export function DashboardView({
       const pTasks = scopedTasks.filter((t) => t.projectId === p.id && t.status !== 'HUY');
       const done = pTasks.filter((t) => t.status === 'HOAN_THANH').length;
       const overdue = pTasks.filter((t) => isTaskOverdue(t)).length;
-      const pTaskIds = new Set(pTasks.map((t) => t.id));
-      const hours = Math.round(
-        scopedWorkLogs
-          .filter((w) => w.projectId === p.id || pTaskIds.has(w.taskId))
-          .reduce((s, w) => s + (Number(w.hours) || 0), 0) * 10
-      ) / 10;
+      const hours =
+        Math.round(
+          pTasks.reduce((s, t) => s + (Number(t.estimatedHours) || 0), 0) * 10
+        ) / 10;
+      const completedHours =
+        Math.round(
+          pTasks
+            .filter((t) => t.status === 'HOAN_THANH')
+            .reduce((s, t) => s + (Number(t.estimatedHours) || 0), 0) * 10
+        ) / 10;
       const pct = pTasks.length > 0 ? Math.round((done / pTasks.length) * 100) : 0;
       return {
         id: p.id,
@@ -413,6 +388,7 @@ export function DashboardView({
         done,
         overdue,
         hours,
+        completedHours,
         pct,
         memberCount: p.memberIds.length,
       };
@@ -420,14 +396,18 @@ export function DashboardView({
 
     const regularTasks = scopedTasks.filter((t) => !t.projectId && t.status !== 'HUY');
     if (regularTasks.length > 0) {
-      const regIds = new Set(regularTasks.map((t) => t.id));
       const done = regularTasks.filter((t) => t.status === 'HOAN_THANH').length;
       const overdue = regularTasks.filter((t) => isTaskOverdue(t)).length;
-      const hours = Math.round(
-        scopedWorkLogs
-          .filter((w) => !w.projectId && regIds.has(w.taskId))
-          .reduce((s, w) => s + (Number(w.hours) || 0), 0) * 10
-      ) / 10;
+      const hours =
+        Math.round(
+          regularTasks.reduce((s, t) => s + (Number(t.estimatedHours) || 0), 0) * 10
+        ) / 10;
+      const completedHours =
+        Math.round(
+          regularTasks
+            .filter((t) => t.status === 'HOAN_THANH')
+            .reduce((s, t) => s + (Number(t.estimatedHours) || 0), 0) * 10
+        ) / 10;
       const pct = Math.round((done / regularTasks.length) * 100);
       rows.push({
         id: 'REGULAR',
@@ -437,12 +417,13 @@ export function DashboardView({
         done,
         overdue,
         hours,
+        completedHours,
         pct,
         memberCount: 0,
       });
     }
     return rows.filter((r) => tier !== 'STAFF' || r.total > 0 || r.hours > 0);
-  }, [tier, managedProjects, projects, scopedTasks, scopedWorkLogs]);
+  }, [tier, managedProjects, projects, scopedTasks]);
 
   // User breakdown (strictly scopedUsers!)
   const userRows = useMemo(() => {
@@ -453,6 +434,8 @@ export function DashboardView({
         let total = 0;
         let done = 0;
         let overdue = 0;
+        let rawHours = 0;
+        let rawCompletedHours = 0;
 
         for (const t of scopedTasks) {
           const overlap = doesTaskOverlapUserPeriod(t, u.uid, fromDate, toDate);
@@ -464,21 +447,23 @@ export function DashboardView({
             if (t.assigneeId !== u.uid || t.status === 'HUY') continue;
             total += 1;
           }
-          if (t.status === 'HOAN_THANH') done += 1;
+          const est = Number(t.estimatedHours) || 0;
+          rawHours += est;
+          if (t.status === 'HOAN_THANH') {
+            done += 1;
+            rawCompletedHours += est;
+          }
           if (isTaskOverdue(t)) overdue += 1;
         }
 
-        const hours = Math.round(
-          scopedWorkLogs
-            .filter((w) => w.userId === u.uid)
-            .reduce((s, w) => s + (Number(w.hours) || 0), 0) * 10
-        ) / 10;
+        const hours = Math.round(rawHours * 10) / 10;
+        const completedHours = Math.round(rawCompletedHours * 10) / 10;
         const pct = total > 0 ? Math.round((done / total) * 100) : 0;
-        return { user: u, total, done, overdue, hours, pct };
+        return { user: u, total, done, overdue, hours, completedHours, pct };
       })
       .filter((r) => r.total > 0 || r.hours > 0)
       .sort((a, b) => b.total - a.total || b.hours - a.hours);
-  }, [scopedUsers, scopedTasks, scopedWorkLogs, dateMode, fromDate, toDate]);
+  }, [scopedUsers, scopedTasks, dateMode, fromDate, toDate]);
 
   // Priority / Attention tasks
   const attentionTasks = useMemo(() => {
@@ -950,7 +935,7 @@ export function DashboardView({
                     Mức độ ưu tiên (trừ việc đã hủy)
                   </h3>
                   <span className="text-[11px] sm:text-xs text-slate-500 tabular-nums">
-                    Ước tính {stats.totalEstimatedHours}h · Đã ghi {stats.totalLoggedHours}h
+                    Tổng {stats.totalEstimatedHours}h · Hoàn thành {stats.completedHours}h
                   </span>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -1040,11 +1025,11 @@ export function DashboardView({
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 text-xs">
                   <span className="font-semibold text-slate-800">
                     {tier === 'STAFF'
-                      ? 'Hạn hoàn thành & Giờ làm của tôi theo ngày'
-                      : 'Hạn hoàn thành & Giờ làm theo ngày'}
+                      ? 'Hạn hoàn thành & Giờ ước lượng của tôi theo ngày'
+                      : 'Hạn hoàn thành & Giờ ước lượng theo ngày'}
                   </span>
                   <span className="text-[11px] sm:text-xs text-slate-500 tabular-nums">
-                    Việc đến hạn · Giờ đã ghi
+                    Việc đến hạn · Giờ ước lượng
                   </span>
                 </div>
 
@@ -1064,7 +1049,7 @@ export function DashboardView({
                         <div
                           key={b.dateStr}
                           className="flex flex-col items-center justify-end h-full gap-1 min-w-0"
-                          title={`${formatDisplayDate(b.dateStr)}: ${b.dueCount} việc đến hạn (${b.doneCount} đã hoàn thành), ${b.hours} giờ nhật ký`}
+                          title={`${formatDisplayDate(b.dateStr)}: ${b.dueCount} việc đến hạn (${b.doneCount} đã hoàn thành), ${b.hours} giờ ước lượng`}
                         >
                           <div className="flex items-end justify-center gap-0.5 w-full flex-1">
                             <div
@@ -1093,11 +1078,11 @@ export function DashboardView({
                     </span>
                     <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
                       <span className="w-2.5 h-2.5 rounded-sm bg-emerald-600 shrink-0" />
-                      Giờ đã ghi
+                      Giờ ước lượng
                     </span>
                   </div>
                   <span className="tabular-nums font-medium text-slate-700 shrink-0">
-                    Tổng: {stats.totalLoggedHours}h
+                    Tổng: {stats.totalEstimatedHours}h
                   </span>
                 </div>
               </div>
@@ -1212,8 +1197,10 @@ export function DashboardView({
                             </div>
                           </div>
                           <div>
-                            <div className="text-slate-400">Giờ ghi</div>
-                            <div className="text-slate-700">{row.hours}h</div>
+                            <div className="text-slate-400">Giờ (HT/Tổng)</div>
+                            <div className="text-slate-700">
+                              <span className="text-emerald-700 font-medium">{row.completedHours}h</span> / {row.hours}h
+                            </div>
                           </div>
                         </div>
                       </button>
@@ -1269,8 +1256,10 @@ export function DashboardView({
                             </div>
                           </div>
                           <div>
-                            <div className="text-slate-400">Giờ ghi</div>
-                            <div className="text-slate-700">{row.hours}h</div>
+                            <div className="text-slate-400">Giờ (HT/Tổng)</div>
+                            <div className="text-slate-700">
+                              <span className="text-emerald-700 font-medium">{row.completedHours}h</span> / {row.hours}h
+                            </div>
                           </div>
                         </div>
                       </button>
@@ -1325,8 +1314,10 @@ export function DashboardView({
                           </div>
                         </div>
                         <div>
-                          <div className="text-slate-400">Giờ ghi</div>
-                          <div className="text-slate-700">{row.hours}h</div>
+                          <div className="text-slate-400">Giờ (HT/Tổng)</div>
+                          <div className="text-slate-700">
+                            <span className="text-emerald-700 font-medium">{row.completedHours}h</span> / {row.hours}h
+                          </div>
                         </div>
                       </div>
                     </button>
@@ -1344,7 +1335,7 @@ export function DashboardView({
                         <th className="py-2.5 px-3 text-right">Tổng</th>
                         <th className="py-2.5 px-3 text-right whitespace-nowrap">Đã hoàn thành</th>
                         <th className="py-2.5 px-3 text-right whitespace-nowrap">Quá hạn</th>
-                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Giờ đã ghi</th>
+                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Giờ (HT / Tổng)</th>
                         <th className="py-2.5 px-4 text-right">Tỷ lệ</th>
                       </tr>
                     </thead>
@@ -1387,8 +1378,8 @@ export function DashboardView({
                             >
                               {row.overdue}
                             </td>
-                            <td className="py-2.5 px-3 text-right tabular-nums text-slate-600">
-                              {row.hours}h
+                            <td className="py-2.5 px-3 text-right tabular-nums text-slate-600 whitespace-nowrap">
+                              <span className="text-emerald-700 font-medium">{row.completedHours}h</span> / {row.hours}h
                             </td>
                             <td className="py-2.5 px-4 text-right tabular-nums font-medium text-slate-900">
                               {row.pct}%
@@ -1406,7 +1397,7 @@ export function DashboardView({
                         <th className="py-2.5 px-3 text-right">Tổng</th>
                         <th className="py-2.5 px-3 text-right whitespace-nowrap">Đã hoàn thành</th>
                         <th className="py-2.5 px-3 text-right whitespace-nowrap">Quá hạn</th>
-                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Giờ đã ghi</th>
+                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Giờ (HT / Tổng)</th>
                         <th className="py-2.5 px-4 text-right">Tỷ lệ</th>
                       </tr>
                     </thead>
@@ -1447,8 +1438,8 @@ export function DashboardView({
                             >
                               {row.overdue}
                             </td>
-                            <td className="py-2.5 px-3 text-right tabular-nums text-slate-600">
-                              {row.hours}h
+                            <td className="py-2.5 px-3 text-right tabular-nums text-slate-600 whitespace-nowrap">
+                              <span className="text-emerald-700 font-medium">{row.completedHours}h</span> / {row.hours}h
                             </td>
                             <td className="py-2.5 px-4 text-right tabular-nums font-medium text-slate-900">
                               {row.pct}%
@@ -1466,7 +1457,7 @@ export function DashboardView({
                         <th className="py-2.5 px-3 text-right">Tổng</th>
                         <th className="py-2.5 px-3 text-right whitespace-nowrap">Đã hoàn thành</th>
                         <th className="py-2.5 px-3 text-right whitespace-nowrap">Quá hạn</th>
-                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Giờ đã ghi</th>
+                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Giờ (HT / Tổng)</th>
                         <th className="py-2.5 px-4 text-right">Tỷ lệ</th>
                       </tr>
                     </thead>
@@ -1509,8 +1500,8 @@ export function DashboardView({
                             >
                               {row.overdue}
                             </td>
-                            <td className="py-2.5 px-3 text-right tabular-nums text-slate-600">
-                              {row.hours}h
+                            <td className="py-2.5 px-3 text-right tabular-nums text-slate-600 whitespace-nowrap">
+                              <span className="text-emerald-700 font-medium">{row.completedHours}h</span> / {row.hours}h
                             </td>
                             <td className="py-2.5 px-4 text-right tabular-nums font-medium text-slate-900">
                               {row.pct}%

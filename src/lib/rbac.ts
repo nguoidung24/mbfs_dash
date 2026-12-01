@@ -271,9 +271,6 @@ export function canSubmitTask(
   task: TaskItem
 ): boolean {
   if (!actor || !actor.isActive || task.isLocked) return false;
-  if (task.submitterId) {
-    return actor.uid === task.submitterId;
-  }
   return actor.uid === task.assigneeId;
 }
 

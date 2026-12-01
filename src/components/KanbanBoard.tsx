@@ -27,6 +27,8 @@ interface KanbanBoardProps {
   filterUsers?: UserProfile[];
   projects: Project[];
   currentUser: UserProfile;
+  hideFilters?: boolean;
+  includeCancelledColumn?: boolean;
   onSelectTask: (task: TaskItem) => void;
   onNotify: (msg: string) => void;
 }
@@ -46,6 +48,8 @@ export function KanbanBoard({
   filterUsers,
   projects,
   currentUser,
+  hideFilters = false,
+  includeCancelledColumn = false,
   onSelectTask,
   onNotify,
 }: KanbanBoardProps) {
@@ -66,6 +70,7 @@ export function KanbanBoard({
   const [dateMode, setDateMode] = useState<TaskDateFilterMode>('DUE_DATE');
 
   const filteredTasks = useMemo(() => {
+    if (hideFilters) return tasks;
     const q = search.trim().toLowerCase();
     const byDate = filterTasksByDateRange(tasks, fromDate, toDate, dateMode);
     return byDate.filter((t) => {
@@ -75,7 +80,14 @@ export function KanbanBoard({
       if (assigneeId !== 'ALL' && t.assigneeId !== assigneeId) return false;
       return true;
     });
-  }, [tasks, search, assigneeId, fromDate, toDate, dateMode]);
+  }, [hideFilters, tasks, search, assigneeId, fromDate, toDate, dateMode]);
+
+  const columns = useMemo<EffectiveTaskStatus[]>(() => {
+    if (includeCancelledColumn) {
+      return [...KANBAN_COLUMNS, 'HUY'];
+    }
+    return KANBAN_COLUMNS;
+  }, [includeCancelledColumn]);
 
   async function attemptMove(task: TaskItem, targetStatus: EffectiveTaskStatus) {
     setErrorBanner('');
@@ -138,11 +150,10 @@ export function KanbanBoard({
 
     if (targetStatus === 'CHO_XAC_NHAN') {
       if (!canSubmitTask(currentUser, task)) {
-        const submitterUid = task.submitterId || task.assigneeId;
-        const submitterName =
-          users.find((u) => u.uid === submitterUid)?.fullName || 'người phụ trách nộp';
+        const assigneeName =
+          users.find((u) => u.uid === task.assigneeId)?.fullName || 'người thực hiện';
         setErrorBanner(
-          `Chỉ người phụ trách nộp (${submitterName}) mới có thể nộp công việc này.`
+          `Chỉ người thực hiện (${assigneeName}) mới có thể nộp kết quả công việc này.`
         );
         return;
       }
@@ -231,58 +242,60 @@ export function KanbanBoard({
         </div>
       )}
 
-      <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[240px]">
-            <div className="relative flex-1 min-w-[200px] max-w-xs">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Tìm mã hoặc tiêu đề..."
-                className="w-full pl-9 pr-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-700"
-              />
+      {!hideFilters && (
+        <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[240px]">
+              <div className="relative flex-1 min-w-[200px] max-w-xs">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Tìm mã hoặc tiêu đề..."
+                  className="w-full pl-9 pr-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-700"
+                />
+              </div>
+
+              <select
+                aria-label="Lọc theo người thực hiện"
+                value={assigneeId}
+                onChange={(e) => setAssigneeId(e.target.value)}
+                className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-700"
+              >
+                <option value="ALL">Tất cả nhân sự</option>
+                {(filterUsers ?? users).map((u) => (
+                  <option key={u.uid} value={u.uid}>
+                    {u.fullName}
+                  </option>
+                ))}
+              </select>
             </div>
 
-            <select
-              aria-label="Lọc theo người thực hiện"
-              value={assigneeId}
-              onChange={(e) => setAssigneeId(e.target.value)}
-              className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-700"
-            >
-              <option value="ALL">Tất cả nhân sự</option>
-              {(filterUsers ?? users).map((u) => (
-                <option key={u.uid} value={u.uid}>
-                  {u.fullName}
-                </option>
-              ))}
-            </select>
+            <span className="text-xs text-slate-500 tabular-nums">
+              Hiển thị {filteredTasks.length} / {tasks.length} công việc
+            </span>
           </div>
 
-          <span className="text-xs text-slate-500 tabular-nums">
-            Hiển thị {filteredTasks.length} / {tasks.length} công việc
-          </span>
+          <div className="pt-2 border-t border-slate-100">
+            <DateRangeFilterBar
+              fromDate={fromDate}
+              toDate={toDate}
+              dateMode={dateMode}
+              onFromDateChange={setFromDate}
+              onToDateChange={setToDate}
+              onDateModeChange={setDateMode}
+              onReset={() => {
+                setFromDate('');
+                setToDate('');
+              }}
+            />
+          </div>
         </div>
-
-        <div className="pt-2 border-t border-slate-100">
-          <DateRangeFilterBar
-            fromDate={fromDate}
-            toDate={toDate}
-            dateMode={dateMode}
-            onFromDateChange={setFromDate}
-            onToDateChange={setToDate}
-            onDateModeChange={setDateMode}
-            onReset={() => {
-              setFromDate('');
-              setToDate('');
-            }}
-          />
-        </div>
-      </div>
+      )}
 
       <div className="flex gap-3 sm:gap-4 overflow-x-auto snap-x snap-mandatory pb-4 items-start -mx-3 px-3 sm:mx-0 sm:px-0">
-        {KANBAN_COLUMNS.map((colStatus) => {
+        {columns.map((colStatus) => {
           const colTasks = filteredTasks.filter(
             (t) => getEffectiveTaskStatus(t) === colStatus
           );

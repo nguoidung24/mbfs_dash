@@ -1717,140 +1717,120 @@ export async function createNewTasks(params: {
   let seq = Math.max(0, existingTaskCount) + 1;
 
   const selectedGroup = cleanGroupId ? groups.find((g) => g.id === cleanGroupId) || null : null;
-  const requiresSubmitter = targetAssignees.length > 1 || Boolean(cleanGroupId);
+  const requiresSubmitter = targetAssignees.length > 1;
   const submitterCandidate = (input.submitterId || '').trim();
   const defaultSubmitter =
-    selectedGroup && isActiveUid(selectedGroup.leaderId)
+    selectedGroup &&
+    isActiveUid(selectedGroup.leaderId) &&
+    targetAssignees.includes(selectedGroup.leaderId)
       ? selectedGroup.leaderId
       : targetAssignees[0];
-  const cleanSubmitterId = requiresSubmitter
-    ? isActiveUid(submitterCandidate)
+  const designatedSubmitterId = requiresSubmitter
+    ? isActiveUid(submitterCandidate) && targetAssignees.includes(submitterCandidate)
       ? submitterCandidate
       : defaultSubmitter
     : '';
 
   if (targetAssignees.length > 1) {
-    const parentId = makeId('tsk');
-    const parentCode = `${prefix}-${String(seq).padStart(2, '0')}`.slice(0, 32);
-    seq += 1;
-
-    const parentReviewerCandidate = (input.reviewerId || '').trim();
-    const parentReviewer = isActiveUid(parentReviewerCandidate)
-      ? parentReviewerCandidate
+    const finalReviewerCandidate = (input.reviewerId || '').trim();
+    const finalReviewerId = isActiveUid(finalReviewerCandidate)
+      ? finalReviewerCandidate
       : actor.uid;
-    const parentParticipants = buildParticipantIds({
-      creatorId: actor.uid,
-      assigneeId: targetAssignees[0],
-      reviewerId: parentReviewer,
-      groupId: cleanGroupId,
-      project: selectedProject,
-      allUsers,
-      extraIds: cleanSubmitterId ? [cleanSubmitterId] : [],
-    });
-    const mergedParticipants = Array.from(
-      new Set([
-        ...parentParticipants,
-        ...targetAssignees,
-        ...(cleanSubmitterId ? [cleanSubmitterId] : []),
-      ])
-    ).slice(0, 50);
+
+    const createdMeta: Array<{
+      id: string;
+      code: string;
+      participantIds: string[];
+      assigneeName: string;
+    }> = [];
 
     try {
       const spaceKey = await getOrInitSpaceAesKey(getActiveSpaceId());
       const batch = writeBatch(db);
-      const parentEncrypted = await buildEncryptedTaskFields(spaceKey, {
-        code: parentCode,
-        title: cleanTitle,
-        description: input.description,
-        startDate: input.startDate.slice(0, 20),
-        dueDate: input.dueDate.slice(0, 20),
-        estimatedHours: cleanEstimatedHours,
-        labels: input.labels.slice(0, 10),
-        submitterId: cleanSubmitterId,
-        assignmentPeriods: [{ userId: actor.uid, fromDate: (input.startDate || today).slice(0, 20) }],
-      });
-      batch.set(doc(db, 'tasks', parentId), {
-        id: parentId,
-        ...parentEncrypted,
-        projectId: cleanProjectId,
-        groupId: cleanGroupId,
-        creatorId: actor.uid,
-        assigneeId: actor.uid,
-        reviewerId: parentReviewer,
-        parentTaskId: '',
-        priority: input.priority,
-        status: 'DANG_THUC_HIEN' as TaskStatus,
-        submissionStatus: 'CHUA_NOP' as SubmissionStatus,
-        reviewResult: 'CHO_XAC_NHAN' as ReviewResult,
-        isLocked: false,
-        participantIds: mergedParticipants,
-        departmentId: getActiveSpaceId(),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
 
       for (const assigneeId of targetAssignees) {
         const assigneeUser = allUsers.find((u) => u.uid === assigneeId);
-        const childId = makeId('tsk');
-        const childCode = `${prefix}-${String(seq).padStart(2, '0')}`.slice(0, 32);
+        const taskId = makeId('tsk');
+        const code = `${prefix}-${String(seq).padStart(2, '0')}`.slice(0, 32);
         seq += 1;
-        const childGroupId = (cleanGroupId || assigneeUser?.groupId || '').trim().slice(0, 128);
-        const childParticipants = buildParticipantIds({
+        const taskGroupId = (cleanGroupId || assigneeUser?.groupId || '').trim().slice(0, 128);
+        const taskReviewerId =
+          assigneeId === designatedSubmitterId ? finalReviewerId : designatedSubmitterId;
+        const participantIds = buildParticipantIds({
           creatorId: actor.uid,
           assigneeId,
-          reviewerId: parentReviewer,
-          groupId: childGroupId,
+          reviewerId: taskReviewerId,
+          groupId: taskGroupId,
           project: selectedProject,
           allUsers,
-          extraIds: cleanSubmitterId ? [cleanSubmitterId] : [],
         });
-        const childEncrypted = await buildEncryptedTaskFields(spaceKey, {
-          code: childCode,
-          title: `${cleanTitle} (${assigneeUser?.fullName || 'Nhân sự'})`.slice(0, 200),
+        const encryptedFields = await buildEncryptedTaskFields(spaceKey, {
+          code,
+          title: cleanTitle,
           description: input.description,
           startDate: input.startDate.slice(0, 20),
           dueDate: input.dueDate.slice(0, 20),
           estimatedHours: cleanEstimatedHours,
           labels: input.labels.slice(0, 10),
-          submitterId: cleanSubmitterId,
+          submitterId: '',
           assignmentPeriods: [{ userId: assigneeId, fromDate: (input.startDate || today).slice(0, 20) }],
         });
 
-        batch.set(doc(db, 'tasks', childId), {
-          id: childId,
-          ...childEncrypted,
+        batch.set(doc(db, 'tasks', taskId), {
+          id: taskId,
+          ...encryptedFields,
           projectId: cleanProjectId,
-          groupId: childGroupId,
+          groupId: taskGroupId,
           creatorId: actor.uid,
           assigneeId,
-          reviewerId: parentReviewer,
-          parentTaskId: parentId,
+          reviewerId: taskReviewerId,
+          parentTaskId: '',
           priority: input.priority,
           status: 'MOI' as TaskStatus,
           submissionStatus: 'CHUA_NOP' as SubmissionStatus,
           reviewResult: 'CHO_XAC_NHAN' as ReviewResult,
           isLocked: false,
-          participantIds: childParticipants,
+          participantIds,
           departmentId: getActiveSpaceId(),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+
+        createdMeta.push({
+          id: taskId,
+          code,
+          participantIds,
+          assigneeName: assigneeUser?.fullName || assigneeId,
+        });
       }
 
       await batch.commit();
-      await logSystemAudit({
-        actor,
-        action: 'Giao việc nhiều người',
-        targetType: 'task',
-        targetId: parentId,
-        detail: `Tạo công việc ${parentCode} và tách thành ${targetAssignees.length} việc con độc lập`,
-        allUsers,
-      });
+      await Promise.all([
+        ...createdMeta.map((item) =>
+          logTaskAudit({
+            taskId: item.id,
+            actor,
+            action: 'Giao công việc',
+            detail: `Khởi tạo công việc ${item.code}: "${cleanTitle}" (${item.assigneeName})`,
+            participantIds: item.participantIds,
+          })
+        ),
+        logSystemAudit({
+          actor,
+          action: 'Giao việc nhiều người',
+          targetType: 'task',
+          targetId: createdMeta[0].id,
+          detail: `Tạo ${targetAssignees.length} công việc độc lập "${cleanTitle}" (${createdMeta
+            .map((m) => m.code)
+            .join(', ')})`,
+          allUsers,
+        }),
+      ]);
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'tasks/batch');
     }
     return {
-      message: `Đã giao việc và tự tách thành ${targetAssignees.length} việc con độc lập.`,
+      message: `Đã giao việc và tạo ${targetAssignees.length} công việc độc lập cho từng người thực hiện.`,
     };
   }
 
@@ -1870,7 +1850,6 @@ export async function createNewTasks(params: {
     groupId: cleanGroupId,
     project: selectedProject,
     allUsers,
-    extraIds: cleanSubmitterId ? [cleanSubmitterId] : [],
   });
 
   try {
@@ -1883,7 +1862,7 @@ export async function createNewTasks(params: {
       dueDate: input.dueDate.slice(0, 20),
       estimatedHours: cleanEstimatedHours,
       labels: input.labels.slice(0, 10),
-      submitterId: cleanSubmitterId,
+      submitterId: '',
       assignmentPeriods: [{ userId: assigneeId, fromDate: (input.startDate || today).slice(0, 20) }],
     });
     await setDoc(doc(db, 'tasks', taskId), {
@@ -2119,17 +2098,29 @@ export async function updateExistingTask(params: {
   const isActiveUid = (uid: string | undefined): uid is string =>
     Boolean(uid && allUsers.some((u) => u.uid === uid && u.isActive));
   const selectedGroup = input.groupId ? groups.find((g) => g.id === input.groupId) || null : null;
-  const requiresSubmitter = targetAssignees.length > 1 || Boolean(input.groupId);
+  const requiresSubmitter = targetAssignees.length > 1;
   const submitterCandidate = (input.submitterId ?? existingTask.submitterId ?? '').trim();
   const defaultSubmitter =
-    selectedGroup && isActiveUid(selectedGroup.leaderId)
+    selectedGroup &&
+    isActiveUid(selectedGroup.leaderId) &&
+    targetAssignees.includes(selectedGroup.leaderId)
       ? selectedGroup.leaderId
       : targetAssignees[0];
   const effectiveSubmitterId = requiresSubmitter
-    ? isActiveUid(submitterCandidate)
+    ? isActiveUid(submitterCandidate) && targetAssignees.includes(submitterCandidate)
       ? submitterCandidate
       : defaultSubmitter
     : '';
+  const resolveTaskReviewer = (assigneeUid: string): string => {
+    if (
+      requiresSubmitter &&
+      effectiveSubmitterId &&
+      assigneeUid !== effectiveSubmitterId
+    ) {
+      return effectiveSubmitterId;
+    }
+    return effectiveReviewer;
+  };
 
   // Case A: Task already has linked child tasks
   if (childTasks.length > 0) {
@@ -2193,17 +2184,15 @@ export async function updateExistingTask(params: {
       // 1. Update kept active mutable child tasks
       for (const child of keptMutableChildren) {
         const u = allUsers.find((usr) => usr.uid === child.assigneeId);
+        const childReviewer = resolveTaskReviewer(child.assigneeId);
         const childPart = buildParticipantIds({
           creatorId: child.creatorId,
           assigneeId: child.assigneeId,
-          reviewerId: effectiveReviewer,
+          reviewerId: childReviewer,
           groupId: input.groupId || child.groupId,
           project: selectedProject,
           allUsers,
-          extraIds: [
-            ...(effectiveSubmitterId ? [effectiveSubmitterId] : []),
-            ...(child.assignmentPeriods?.map((p) => p.userId) || []),
-          ],
+          extraIds: child.assignmentPeriods?.map((p) => p.userId) || [],
         });
         childPart.forEach((id) => allInvolvedIds.add(id));
         const childEncrypted = await buildEncryptedTaskFields(spaceKey, {
@@ -2217,14 +2206,14 @@ export async function updateExistingTask(params: {
           cancelledDate: child.cancelledDate,
           estimatedHours: Number(input.estimatedHours) || 0,
           labels: input.labels.slice(0, 10),
-          submitterId: effectiveSubmitterId,
+          submitterId: '',
           assignmentPeriods: child.assignmentPeriods,
         });
         batch.update(doc(db, 'tasks', child.id), {
           ...childEncrypted,
           projectId: input.projectId,
           groupId: input.groupId || child.groupId,
-          reviewerId: effectiveReviewer,
+          reviewerId: childReviewer,
           priority: input.priority,
           participantIds: childPart,
           updatedAt: serverTimestamp(),
@@ -2237,7 +2226,7 @@ export async function updateExistingTask(params: {
         const childPart = buildParticipantIds({
           creatorId: removedChild.creatorId,
           assigneeId: removedChild.assigneeId,
-          reviewerId: effectiveReviewer,
+          reviewerId: removedChild.reviewerId || effectiveReviewer,
           groupId: removedChild.groupId,
           project: selectedProject,
           allUsers,
@@ -2255,7 +2244,7 @@ export async function updateExistingTask(params: {
           cancelledDate: today,
           estimatedHours: removedChild.estimatedHours,
           labels: removedChild.labels,
-          submitterId: removedChild.submitterId,
+          submitterId: '',
           assignmentPeriods: closedPeriods,
         });
         batch.update(doc(db, 'tasks', removedChild.id), {
@@ -2273,14 +2262,14 @@ export async function updateExistingTask(params: {
         const childId = makeId('tsk');
         const childCode = `${prefix}-${String(seq).padStart(2, '0')}`.slice(0, 32);
         seq += 1;
+        const childReviewer = resolveTaskReviewer(addedUid);
         const childPart = buildParticipantIds({
           creatorId: actor.uid,
           assigneeId: addedUid,
-          reviewerId: effectiveReviewer,
+          reviewerId: childReviewer,
           groupId: input.groupId || u?.groupId || '',
           project: selectedProject,
           allUsers,
-          extraIds: effectiveSubmitterId ? [effectiveSubmitterId] : [],
         });
         childPart.forEach((id) => allInvolvedIds.add(id));
         const addedEncrypted = await buildEncryptedTaskFields(spaceKey, {
@@ -2291,7 +2280,7 @@ export async function updateExistingTask(params: {
           dueDate: newDueDate,
           estimatedHours: Number(input.estimatedHours) || 0,
           labels: input.labels.slice(0, 10),
-          submitterId: effectiveSubmitterId,
+          submitterId: '',
           assignmentPeriods: [{ userId: addedUid, fromDate: today }],
         });
         batch.set(doc(db, 'tasks', childId), {
@@ -2301,7 +2290,7 @@ export async function updateExistingTask(params: {
           groupId: input.groupId || u?.groupId || '',
           creatorId: actor.uid,
           assigneeId: addedUid,
-          reviewerId: effectiveReviewer,
+          reviewerId: childReviewer,
           parentTaskId: existingTask.id,
           priority: input.priority,
           status: 'MOI' as TaskStatus,
@@ -2513,12 +2502,12 @@ export async function updateExistingTask(params: {
     return { message: 'Đã cập nhật thông tin công việc.' };
   }
 
-  // Sub-case B2: Multiple assignees selected from a single task
+  // Sub-case B2: Multiple assignees selected from a single task -> each gets an independent task
   const primaryNextAssignee = keepsOld ? oldAssigneeId : targetAssignees[0];
   const addedAssignees = keepsOld
     ? targetAssignees.filter((uid) => uid !== oldAssigneeId)
     : targetAssignees.slice(1);
-  const linkParentId = existingTask.parentTaskId || existingTask.id;
+  const primaryReviewer = resolveTaskReviewer(primaryNextAssignee);
 
   const nextPeriods = keepsOld
     ? getInitialTaskPeriods(existingTask, input.startDate || today).slice(-30)
@@ -2527,14 +2516,12 @@ export async function updateExistingTask(params: {
   const primaryParticipants = buildParticipantIds({
     creatorId: existingTask.creatorId,
     assigneeId: primaryNextAssignee,
-    reviewerId: effectiveReviewer,
+    reviewerId: primaryReviewer,
     groupId: input.groupId,
     project: selectedProject,
     allUsers,
     extraIds: [
       oldAssigneeId,
-      ...targetAssignees,
-      ...(effectiveSubmitterId ? [effectiveSubmitterId] : []),
       ...nextPeriods.map((p) => p.userId),
     ],
   });
@@ -2542,9 +2529,10 @@ export async function updateExistingTask(params: {
   try {
     const spaceKey = await getOrInitSpaceAesKey(getActiveSpaceId());
     const batch = writeBatch(db);
+    const cleanEditedTitle = input.title.trim().slice(0, 200);
     const primaryEncrypted = await buildEncryptedTaskFields(spaceKey, {
       code: existingTask.code,
-      title: input.title,
+      title: cleanEditedTitle,
       description: input.description,
       submissionNote: existingTask.submissionNote,
       reviewNote: existingTask.reviewNote,
@@ -2553,7 +2541,7 @@ export async function updateExistingTask(params: {
       cancelledDate: existingTask.cancelledDate,
       estimatedHours: Number(input.estimatedHours) || 0,
       labels: input.labels.slice(0, 10),
-      submitterId: effectiveSubmitterId,
+      submitterId: '',
       assignmentPeriods: nextPeriods,
     });
     batch.update(doc(db, 'tasks', existingTask.id), {
@@ -2561,7 +2549,7 @@ export async function updateExistingTask(params: {
       projectId: input.projectId,
       groupId: input.groupId,
       assigneeId: primaryNextAssignee,
-      reviewerId: effectiveReviewer,
+      reviewerId: primaryReviewer,
       priority: input.priority,
       status:
         !keepsOld && existingTask.status === 'CHO_XAC_NHAN'
@@ -2577,44 +2565,44 @@ export async function updateExistingTask(params: {
 
     for (const addedUid of addedAssignees) {
       const addedUser = allUsers.find((u) => u.uid === addedUid);
-      const childId = makeId('tsk');
-      const childCode = `${prefix}-${String(seq).padStart(2, '0')}`.slice(0, 32);
+      const newTaskId = makeId('tsk');
+      const newTaskCode = `${prefix}-${String(seq).padStart(2, '0')}`.slice(0, 32);
       seq += 1;
-      const childPart = buildParticipantIds({
+      const addedReviewer = resolveTaskReviewer(addedUid);
+      const addedPart = buildParticipantIds({
         creatorId: actor.uid,
         assigneeId: addedUid,
-        reviewerId: effectiveReviewer,
+        reviewerId: addedReviewer,
         groupId: input.groupId || addedUser?.groupId || '',
         project: selectedProject,
         allUsers,
-        extraIds: effectiveSubmitterId ? [effectiveSubmitterId] : [],
       });
-      const childEncrypted = await buildEncryptedTaskFields(spaceKey, {
-        code: childCode,
-        title: buildTaskTitleForUser(input.title, addedUser?.fullName),
+      const addedEncrypted = await buildEncryptedTaskFields(spaceKey, {
+        code: newTaskCode,
+        title: cleanEditedTitle,
         description: input.description,
         startDate: today,
         dueDate: newDueDate,
         estimatedHours: Number(input.estimatedHours) || 0,
         labels: input.labels.slice(0, 10),
-        submitterId: effectiveSubmitterId,
+        submitterId: '',
         assignmentPeriods: [{ userId: addedUid, fromDate: today }],
       });
-      batch.set(doc(db, 'tasks', childId), {
-        id: childId,
-        ...childEncrypted,
+      batch.set(doc(db, 'tasks', newTaskId), {
+        id: newTaskId,
+        ...addedEncrypted,
         projectId: input.projectId,
         groupId: input.groupId || addedUser?.groupId || '',
         creatorId: actor.uid,
         assigneeId: addedUid,
-        reviewerId: effectiveReviewer,
-        parentTaskId: linkParentId,
+        reviewerId: addedReviewer,
+        parentTaskId: '',
         priority: input.priority,
         status: 'MOI' as TaskStatus,
         submissionStatus: 'CHUA_NOP' as SubmissionStatus,
         reviewResult: 'CHO_XAC_NHAN' as ReviewResult,
         isLocked: false,
-        participantIds: childPart,
+        participantIds: addedPart,
         departmentId: getActiveSpaceId(),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -2632,8 +2620,8 @@ export async function updateExistingTask(params: {
       actor,
       action: keepsOld ? 'Giao thêm người thực hiện' : 'Chuyển giao cho nhiều người',
       detail: keepsOld
-        ? `${oldName} tiếp tục thực hiện; giao thêm cho ${addedNames} tính từ ${formatDisplayDate(today)}`
-        : `${oldName} thống kê đến ${formatDisplayDate(today)}; chuyển sang giao cho ${addedNames} từ ${formatDisplayDate(today)}`,
+        ? `${oldName} tiếp tục thực hiện; tạo việc độc lập cho ${addedNames} tính từ ${formatDisplayDate(today)}`
+        : `${oldName} thống kê đến ${formatDisplayDate(today)}; chuyển sang giao việc độc lập cho ${addedNames} từ ${formatDisplayDate(today)}`,
       participantIds: primaryParticipants,
     });
   } catch (error) {
@@ -2642,8 +2630,8 @@ export async function updateExistingTask(params: {
 
   return {
     message: keepsOld
-      ? `Đã giao thêm ${addedAssignees.length} người thực hiện tính từ ${formatDisplayDate(today)}.`
-      : `Đã chuyển giao công việc cho ${targetAssignees.length} người mới (${oldName} vẫn được thống kê đến ${formatDisplayDate(today)}).`,
+      ? `Đã tạo thêm ${addedAssignees.length} công việc độc lập tính từ ${formatDisplayDate(today)}.`
+      : `Đã chuyển giao công việc cho ${targetAssignees.length} người (${oldName} vẫn được thống kê đến ${formatDisplayDate(today)}).`,
   };
 }
 
@@ -2660,7 +2648,7 @@ export async function updateTaskProgressOrSubmit(params: {
 
   if (isSubmitting && !canSubmitTask(actor, task)) {
     throw new Error(
-      'Chỉ người phụ trách nộp kết quả được chỉ định mới có thể nộp công việc này.'
+      'Chỉ người thực hiện công việc mới có thể nộp kết quả.'
     );
   }
 

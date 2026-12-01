@@ -107,8 +107,7 @@ export function CreateTaskModal({
     [users]
   );
 
-  const showSubmitterSelect =
-    mode === 'ASSIGN' && (Boolean(groupId) || assigneeIds.length > 1);
+  const showSubmitterSelect = mode === 'ASSIGN' && assigneeIds.length > 1;
 
   const submitterOptions = useMemo(() => {
     const map = new Map<string, UserProfile>();
@@ -116,14 +115,8 @@ export function CreateTaskModal({
       const u = users.find((x) => x.uid === uid && x.isActive);
       if (u) map.set(u.uid, u);
     }
-    if (selectedGroup?.leaderId) {
-      const leader = users.find((x) => x.uid === selectedGroup.leaderId && x.isActive);
-      if (leader && !map.has(leader.uid)) {
-        map.set(leader.uid, leader);
-      }
-    }
     return Array.from(map.values());
-  }, [assigneeIds, selectedGroup, users]);
+  }, [assigneeIds, users]);
 
   const effectiveSubmitterId = useMemo(() => {
     if (!showSubmitterSelect) return '';
@@ -417,7 +410,7 @@ export function CreateTaskModal({
                 </label>
                 {assigneeIds.length > 1 && (
                   <span className="text-xs text-blue-700 font-medium tabular-nums">
-                    Hệ thống sẽ tự tách thành {assigneeIds.length} việc con độc lập
+                    Hệ thống sẽ tạo {assigneeIds.length} công việc độc lập cho từng người thực hiện
                   </span>
                 )}
               </div>
@@ -479,7 +472,7 @@ export function CreateTaskModal({
                   Người phụ trách nộp kết quả <span className="text-red-600">*</span>
                 </label>
                 <span className="text-[11px] text-blue-800">
-                  Chỉ người này mới có thể bấm nộp công việc
+                  Thành viên khác nộp cho người này xác nhận; người này nộp cho Người xác nhận
                 </span>
               </div>
               <select

@@ -12,7 +12,6 @@ import {
   Building2,
   CheckCircle2,
   FolderKanban,
-  Kanban,
   KeyRound,
   LayoutDashboard,
   ListTodo,
@@ -72,7 +71,6 @@ import { CreateTaskModal } from './components/CreateTaskModal';
 import { DashboardView } from './components/DashboardView';
 import { EditTaskModal } from './components/EditTaskModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { KanbanBoard } from './components/KanbanBoard';
 import { MyWorkspaceView } from './components/MyWorkspaceView';
 import { ProjectsView } from './components/ProjectsView';
 import { StaffWorkStatsView } from './components/StaffWorkStatsView';
@@ -86,7 +84,6 @@ import { useAppNotifications } from './hooks/useAppNotifications';
 type NavSection =
   | 'DASHBOARD'
   | 'WORKSPACE'
-  | 'KANBAN'
   | 'LIST'
   | 'PROJECTS'
   | 'STAFF_STATS'
@@ -95,7 +92,6 @@ type NavSection =
 const SECTION_TITLES: Record<NavSection, string> = {
   DASHBOARD: 'Tổng quan',
   WORKSPACE: 'Không gian của tôi',
-  KANBAN: 'Bảng công việc',
   LIST: 'Danh sách công việc',
   PROJECTS: 'Dự án',
   STAFF_STATS: 'Thống kê công việc',
@@ -437,7 +433,6 @@ function AppContent() {
   }> = [
     { id: 'DASHBOARD' as NavSection, label: 'Tổng quan', icon: BarChart3, visible: true },
     { id: 'WORKSPACE' as NavSection, label: 'Không gian của tôi', icon: LayoutDashboard, visible: true },
-    { id: 'KANBAN' as NavSection, label: 'Bảng công việc', icon: Kanban, visible: true },
     { id: 'LIST' as NavSection, label: 'Danh sách công việc', icon: ListTodo, visible: true },
     { id: 'PROJECTS' as NavSection, label: 'Dự án', icon: FolderKanban, visible: true },
     { id: 'STAFF_STATS' as NavSection, label: 'Thống kê công việc', icon: UserCheck, visible: true },
@@ -750,18 +745,6 @@ function AppContent() {
             />
           )}
 
-          {activeNav === 'KANBAN' && (
-            <KanbanBoard
-              tasks={visibleTasks.filter((t) => t.status !== 'HUY')}
-              users={users}
-              filterUsers={visibleTaskFilterUsers}
-              projects={visibleProjects}
-              currentUser={currentUser}
-              onSelectTask={(t) => setSelectedTaskId(t.id)}
-              onNotify={showToast}
-            />
-          )}
-
           {activeNav === 'LIST' && (
             <TaskListView
               tasks={visibleTasks}
@@ -772,12 +755,15 @@ function AppContent() {
               filterGroups={scopedGroups}
               hideGroupFilter={false}
               hideAssigneeFilter={false}
+              currentUser={currentUser}
+              defaultViewMode="KANBAN"
               onSelectTask={(t) => setSelectedTaskId(t.id)}
               onCreateTask={() => {
                 setEditingTask(null);
                 setCreateTaskProjectId('');
                 setCreateTaskOpen(true);
               }}
+              onNotify={showToast}
             />
           )}
 

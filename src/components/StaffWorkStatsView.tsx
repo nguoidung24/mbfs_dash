@@ -30,6 +30,7 @@ import {
   evaluateWorkCalendarDay,
   formatDisplayDate,
   getDateRangePresets,
+  getDateStrFromTimestamp,
   getNormalizedWorkingWeekdays,
   getTaskEffectiveEndDate,
   getTaskStatusDetail,
@@ -41,6 +42,19 @@ import {
 } from '../lib/time';
 import { PriorityLabel, TaskStatusLabel } from './StatusText';
 import { WorkCalendarConfigPanel } from './WorkCalendarConfigPanel';
+
+function getTaskHourDateStr(t: TaskItem): string {
+  return (
+    getTaskEffectiveEndDate(t) ||
+    t.dueDate ||
+    t.startDate ||
+    getDateStrFromTimestamp(t.createdAt)
+  );
+}
+
+function roundHours1(val: number): number {
+  return Math.round(val * 10) / 10;
+}
 
 interface StaffWorkStatsViewProps {
   currentUser: UserProfile;
@@ -59,6 +73,7 @@ interface StaffSummaryRow {
   user: UserProfile;
   groupName: string;
   totalTasks: number;
+  activeTaskCount: number;
   completedTasks: number;
   inProgressTasks: number;
   pendingReviewTasks: number;
@@ -66,10 +81,10 @@ interface StaffSummaryRow {
   cancelledTasks: number;
   transferredTasks: number;
   totalHours: number;
+  completedHours: number;
   workedDaysCount: number;
   workedOnWorkingDays: number;
   workedOnOffDays: number;
-  distinctLoggedTasksCount: number;
 }
 
 export function StaffWorkStatsView({
@@ -79,7 +94,7 @@ export function StaffWorkStatsView({
   tasks,
   projects,
   groups,
-  workLogs,
+  workLogs: _workLogs,
   config,
   onSelectTask,
   onNotify,
@@ -201,19 +216,6 @@ export function StaffWorkStatsView({
     }
   }, [rangeDates, selectedDayStr, todayStr]);
 
-  // WorkLogs filtered by date range & project filter
-  const periodWorkLogs = useMemo(() => {
-    return workLogs.filter((w) => {
-      if (normalizedFrom && w.workDate < normalizedFrom) return false;
-      if (normalizedTo && w.workDate > normalizedTo) return false;
-      if (projectId === 'REGULAR' && w.projectId) return false;
-      if (projectId !== 'ALL' && projectId !== 'REGULAR' && w.projectId !== projectId) {
-        return false;
-      }
-      return true;
-    });
-  }, [workLogs, normalizedFrom, normalizedTo, projectId]);
-
   // Tasks filtered by project filter (includes HUY tasks because they count up to cancelledDate)
   const projectFilteredTasks = useMemo(() => {
     return tasks.filter((t) => {
@@ -225,37 +227,29 @@ export function StaffWorkStatsView({
     });
   }, [tasks, projectId]);
 
-  // Per-staff statistics
+  // Per-staff statistics derived from task estimatedHours ("Ước lượng (giờ)")
   const staffSummaryRows: StaffSummaryRow[] = useMemo(() => {
     return filteredStaff.map((u) => {
       const grp = groups.find((g) => g.id === u.groupId);
-      const uLogs = periodWorkLogs.filter((w) => w.userId === u.uid);
-      const uLoggedTaskIds = new Set(uLogs.map((w) => w.taskId));
-      const uWorkedDates = new Set(uLogs.filter((w) => Number(w.hours) > 0).map((w) => w.workDate));
-
-      let workedOnWorkingDays = 0;
-      let workedOnOffDays = 0;
-      for (const wd of uWorkedDates) {
-        const info = rangeDayInfoMap.get(wd) || evaluateWorkCalendarDay(wd, config);
-        if (info.isWorkingDay) workedOnWorkingDays += 1;
-        else workedOnOffDays += 1;
-      }
+      const uTaskDates = new Set<string>();
 
       let totalTasks = 0;
+      let activeTaskCount = 0;
       let completedTasks = 0;
       let inProgressTasks = 0;
       let pendingReviewTasks = 0;
       let overdueTasks = 0;
       let cancelledTasks = 0;
       let transferredTasks = 0;
+      let totalHours = 0;
+      let completedHours = 0;
 
       for (const t of projectFilteredTasks) {
         const overlap = doesTaskOverlapUserPeriod(t, u.uid, normalizedFrom, normalizedTo);
-        const loggedByU = uLoggedTaskIds.has(t.id);
-        if (!overlap.matched && !loggedByU) continue;
+        if (!overlap.matched) continue;
 
         totalTasks += 1;
-        if (overlap.matched && !overlap.hasActivePeriod) {
+        if (!overlap.hasActivePeriod) {
           transferredTasks += 1;
           continue;
         }
@@ -263,8 +257,23 @@ export function StaffWorkStatsView({
           cancelledTasks += 1;
           continue;
         }
+
+        activeTaskCount += 1;
+        const est = Number(t.estimatedHours) || 0;
+        totalHours += est;
+
+        const hourDate = getTaskHourDateStr(t);
+        if (
+          hourDate &&
+          (!normalizedFrom || hourDate >= normalizedFrom) &&
+          (!normalizedTo || hourDate <= normalizedTo)
+        ) {
+          uTaskDates.add(hourDate);
+        }
+
         if (t.status === 'HOAN_THANH') {
           completedTasks += 1;
+          completedHours += est;
         } else if (t.status === 'CHO_XAC_NHAN' || t.status === 'HUY_CHO_XAC_NHAN') {
           pendingReviewTasks += 1;
         } else if (
@@ -279,29 +288,35 @@ export function StaffWorkStatsView({
         }
       }
 
-      const totalHours = uLogs.reduce((acc, w) => acc + (Number(w.hours) || 0), 0);
+      let workedOnWorkingDays = 0;
+      let workedOnOffDays = 0;
+      for (const wd of uTaskDates) {
+        const info = rangeDayInfoMap.get(wd) || evaluateWorkCalendarDay(wd, config);
+        if (info.isWorkingDay) workedOnWorkingDays += 1;
+        else workedOnOffDays += 1;
+      }
 
       return {
         user: u,
         groupName: grp?.name || '—',
         totalTasks,
+        activeTaskCount,
         completedTasks,
         inProgressTasks,
         pendingReviewTasks,
         overdueTasks,
         cancelledTasks,
         transferredTasks,
-        totalHours,
-        workedDaysCount: uWorkedDates.size,
+        totalHours: roundHours1(totalHours),
+        completedHours: roundHours1(completedHours),
+        workedDaysCount: uTaskDates.size,
         workedOnWorkingDays,
         workedOnOffDays,
-        distinctLoggedTasksCount: uLoggedTaskIds.size,
       };
     });
   }, [
     filteredStaff,
     groups,
-    periodWorkLogs,
     projectFilteredTasks,
     normalizedFrom,
     normalizedTo,
@@ -311,35 +326,33 @@ export function StaffWorkStatsView({
 
   // Aggregate KPI totals across filtered staff
   const overallTotals = useMemo(() => {
-    const filteredUidSet = new Set(filteredStaff.map((u) => u.uid));
-    const totalHours = staffSummaryRows.reduce((s, r) => s + r.totalHours, 0);
-    const staffWithLogs = staffSummaryRows.filter((r) => r.totalHours > 0).length;
+    const totalHours = roundHours1(
+      staffSummaryRows.reduce((s, r) => s + r.totalHours, 0)
+    );
+    const completedHours = roundHours1(
+      staffSummaryRows.reduce((s, r) => s + r.completedHours, 0)
+    );
+    const staffWithHours = staffSummaryRows.filter(
+      (r) => r.totalHours > 0 || r.activeTaskCount > 0
+    ).length;
 
-    const scopedPeriodTasks = projectFilteredTasks.filter((t) => {
-      const anyOverlap = filteredStaff.some(
+    const scopedPeriodTasks = projectFilteredTasks.filter((t) =>
+      filteredStaff.some(
         (u) => doesTaskOverlapUserPeriod(t, u.uid, normalizedFrom, normalizedTo).matched
-      );
-      if (anyOverlap) return true;
-      return periodWorkLogs.some((w) => w.taskId === t.id && filteredUidSet.has(w.userId));
-    });
+      )
+    );
 
     return {
       totalHours,
+      completedHours,
       staffCount: filteredStaff.length,
-      staffWithLogs,
+      staffWithHours,
       totalTasks: scopedPeriodTasks.length,
       completedTasks: scopedPeriodTasks.filter((t) => t.status === 'HOAN_THANH').length,
       cancelledTasks: scopedPeriodTasks.filter((t) => t.status === 'HUY').length,
       overdueTasks: scopedPeriodTasks.filter((t) => isTaskOverdue(t)).length,
     };
-  }, [
-    filteredStaff,
-    staffSummaryRows,
-    projectFilteredTasks,
-    normalizedFrom,
-    normalizedTo,
-    periodWorkLogs,
-  ]);
+  }, [filteredStaff, staffSummaryRows, projectFilteredTasks, normalizedFrom, normalizedTo]);
 
   const selectedStaff = useMemo(
     () =>
@@ -355,57 +368,58 @@ export function StaffWorkStatsView({
     [staffSummaryRows, selectedStaff.uid]
   );
 
-  const selectedStaffLogs = useMemo(
-    () => periodWorkLogs.filter((w) => w.userId === selectedStaff.uid),
-    [periodWorkLogs, selectedStaff.uid]
-  );
+  const selectedStaffActiveTasks = useMemo(() => {
+    return projectFilteredTasks.filter((t) => {
+      if (t.status === 'HUY') return false;
+      const overlap = doesTaskOverlapUserPeriod(
+        t,
+        selectedStaff.uid,
+        normalizedFrom,
+        normalizedTo
+      );
+      return overlap.matched && overlap.hasActivePeriod;
+    });
+  }, [projectFilteredTasks, selectedStaff.uid, normalizedFrom, normalizedTo]);
 
-  // Day-by-day schedule & logged hours for selectedStaff
+  // Day-by-day task hours (from estimatedHours attributed on target/effective end date) for selectedStaff
   const selectedStaffDailyRows = useMemo(() => {
-    const logsByDate = new Map<string, WorkLog[]>();
-    for (const w of selectedStaffLogs) {
-      const list = logsByDate.get(w.workDate) || [];
-      list.push(w);
-      logsByDate.set(w.workDate, list);
+    const tasksByHourDate = new Map<string, TaskItem[]>();
+    for (const t of selectedStaffActiveTasks) {
+      const hd = getTaskHourDateStr(t);
+      if (!hd) continue;
+      const list = tasksByHourDate.get(hd) || [];
+      list.push(t);
+      tasksByHourDate.set(hd, list);
     }
 
     return rangeDayInfos.map((cal) => {
-      const logs = logsByDate.get(cal.dateStr) || [];
-      const totalHours = logs.reduce((s, l) => s + (Number(l.hours) || 0), 0);
-
-      // Group hours per task within the day
-      const byTask = new Map<
-        string,
-        { taskId: string; task: TaskItem | undefined; hours: number; entries: number }
-      >();
-      for (const log of logs) {
-        const cur = byTask.get(log.taskId);
-        const task = tasks.find((t) => t.id === log.taskId);
-        if (cur) {
-          cur.hours += Number(log.hours) || 0;
-          cur.entries += 1;
-        } else {
-          byTask.set(log.taskId, {
-            taskId: log.taskId,
-            task,
-            hours: Number(log.hours) || 0,
-            entries: 1,
-          });
-        }
-      }
-
-      const taskBreakdown = Array.from(byTask.values()).sort(
-        (a, b) => b.hours - a.hours
+      const dayTasks = (tasksByHourDate.get(cal.dateStr) || []).slice().sort(
+        (a, b) => (Number(b.estimatedHours) || 0) - (Number(a.estimatedHours) || 0)
       );
+      const totalHours = roundHours1(
+        dayTasks.reduce((s, t) => s + (Number(t.estimatedHours) || 0), 0)
+      );
+      const completedHours = roundHours1(
+        dayTasks
+          .filter((t) => t.status === 'HOAN_THANH')
+          .reduce((s, t) => s + (Number(t.estimatedHours) || 0), 0)
+      );
+
+      const taskBreakdown = dayTasks.map((task) => ({
+        taskId: task.id,
+        task,
+        hours: roundHours1(Number(task.estimatedHours) || 0),
+        isCompleted: task.status === 'HOAN_THANH',
+      }));
 
       return {
         cal,
-        logs,
         totalHours,
+        completedHours,
         taskBreakdown,
       };
     });
-  }, [rangeDayInfos, selectedStaffLogs, tasks]);
+  }, [rangeDayInfos, selectedStaffActiveTasks]);
 
   // Visual calendar month grids when dayViewMode === 'CALENDAR'
   const calendarMonthBlocks = useMemo(() => {
@@ -449,77 +463,25 @@ export function StaffWorkStatsView({
     [selectedDayStr, config]
   );
 
-  const selectedDayLogs = useMemo(
-    () =>
-      selectedStaffLogs
-        .filter((w) => w.workDate === selectedDayStr)
-        .sort((a, b) => (Number(b.hours) || 0) - (Number(a.hours) || 0)),
-    [selectedStaffLogs, selectedDayStr]
-  );
-
-  const selectedDayTotalHours = useMemo(
-    () => selectedDayLogs.reduce((acc, w) => acc + (Number(w.hours) || 0), 0),
-    [selectedDayLogs]
-  );
+  const selectedDayRow = dailyRowMap.get(selectedDayStr);
+  const selectedDayTotalHours = selectedDayRow?.totalHours ?? 0;
+  const selectedDayCompletedHours = selectedDayRow?.completedHours ?? 0;
 
   const selectedDayTaskAggregates = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        taskId: string;
-        task: TaskItem | undefined;
-        project: Project | undefined;
-        totalHours: number;
-        maxProgress: number | undefined;
-        notes: Array<{ id: string; hours: number; progressPercent?: number; note: string }>;
-      }
-    >();
-
-    for (const log of selectedDayLogs) {
-      const task = tasks.find((t) => t.id === log.taskId);
-      const proj = task?.projectId
-        ? projects.find((p) => p.id === task.projectId)
+    const items = selectedDayRow?.taskBreakdown || [];
+    return items.map((tb) => {
+      const proj = tb.task.projectId
+        ? projects.find((p) => p.id === tb.task.projectId)
         : undefined;
-      const hrs = Number(log.hours) || 0;
-      const cur = map.get(log.taskId);
-      if (cur) {
-        cur.totalHours += hrs;
-        if (typeof log.progressPercent === 'number') {
-          cur.maxProgress =
-            cur.maxProgress === undefined
-              ? log.progressPercent
-              : Math.max(cur.maxProgress, log.progressPercent);
-        }
-        cur.notes.push({
-          id: log.id,
-          hours: hrs,
-          progressPercent: log.progressPercent,
-          note: log.note,
-        });
-      } else {
-        map.set(log.taskId, {
-          taskId: log.taskId,
-          task,
-          project: proj,
-          totalHours: hrs,
-          maxProgress:
-            typeof log.progressPercent === 'number'
-              ? log.progressPercent
-              : undefined,
-          notes: [
-            {
-              id: log.id,
-              hours: hrs,
-              progressPercent: log.progressPercent,
-              note: log.note,
-            },
-          ],
-        });
-      }
-    }
-
-    return Array.from(map.values()).sort((a, b) => b.totalHours - a.totalHours);
-  }, [selectedDayLogs, tasks, projects]);
+      return {
+        taskId: tb.taskId,
+        task: tb.task,
+        project: proj,
+        totalHours: tb.hours,
+        isCompleted: tb.isCompleted,
+      };
+    });
+  }, [selectedDayRow, projects]);
 
   const selectedDayScheduledTasks = useMemo(() => {
     const results: Array<{ task: TaskItem; interval: TaskUserInterval }> = [];
@@ -727,24 +689,28 @@ export function StaffWorkStatsView({
             {overallTotals.staffCount} người
           </div>
           <div className="text-[11px] text-slate-500 tabular-nums">
-            {overallTotals.staffWithLogs} nhân sự có ghi nhận giờ trong kỳ
+            {overallTotals.staffWithHours} nhân sự có công việc trong kỳ
           </div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-1">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Tổng thời gian đã ghi</span>
+            <span>Tổng giờ công việc (Ước lượng)</span>
             <Clock className="w-4 h-4 text-emerald-700 shrink-0" />
           </div>
           <div className="text-xl sm:text-2xl font-semibold text-slate-900 tabular-nums">
             {overallTotals.totalHours.toFixed(1)} giờ
           </div>
           <div className="text-[11px] text-slate-500 tabular-nums">
-            TB{' '}
+            Hoàn thành{' '}
+            <span className="text-emerald-700 font-medium">
+              {overallTotals.completedHours.toFixed(1)}h
+            </span>{' '}
+            · TB{' '}
             {overallTotals.staffCount > 0
               ? (overallTotals.totalHours / overallTotals.staffCount).toFixed(1)
               : '0.0'}
-            h / nhân sự trong kỳ
+            h / nhân sự
           </div>
         </div>
 
@@ -829,9 +795,16 @@ export function StaffWorkStatsView({
                           <span>{row.groupName}</span>
                         </div>
                       </div>
-                      <span className="text-sm font-semibold text-blue-800 tabular-nums whitespace-nowrap shrink-0">
-                        {row.totalHours.toFixed(1)}h
-                      </span>
+                      <div className="text-right shrink-0">
+                        <div className="text-sm font-semibold text-blue-800 tabular-nums whitespace-nowrap">
+                          <span className="text-emerald-700">{row.completedHours.toFixed(1)}h</span>
+                          <span className="text-slate-400 font-normal"> / </span>
+                          {row.totalHours.toFixed(1)}h
+                        </div>
+                        <div className="text-[10px] text-slate-400 tabular-nums">
+                          Hoàn thành / Tổng
+                        </div>
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-3 gap-2 text-xs pt-1">
@@ -852,7 +825,7 @@ export function StaffWorkStatsView({
                         )}
                       </div>
                       <div>
-                        <div className="text-[11px] text-slate-500">Ngày đã ghi</div>
+                        <div className="text-[11px] text-slate-500">Ngày có việc</div>
                         <div className="font-semibold text-slate-900 tabular-nums">
                           {row.workedOnWorkingDays}/{calendarSummary.elapsedWorkingDays} ngày
                         </div>
@@ -891,8 +864,9 @@ export function StaffWorkStatsView({
                     <th className="py-2.5 px-4 text-right">Đang làm</th>
                     <th className="py-2.5 px-4 text-right">Chờ duyệt</th>
                     <th className="py-2.5 px-4 text-right">Quá hạn</th>
-                    <th className="py-2.5 px-4 text-right">Ngày có giờ công</th>
-                    <th className="py-2.5 px-4 text-right">Tổng giờ làm</th>
+                    <th className="py-2.5 px-4 text-right">Ngày có việc</th>
+                    <th className="py-2.5 px-4 text-right">Giờ hoàn thành</th>
+                    <th className="py-2.5 px-4 text-right">Tổng giờ (Ước lượng)</th>
                     <th className="py-2.5 px-4 text-right">Chi tiết</th>
                   </tr>
                 </thead>
@@ -962,6 +936,11 @@ export function StaffWorkStatsView({
                           )}
                         </td>
                         <td className="py-3 px-4 text-right tabular-nums">
+                          <div className="font-semibold text-emerald-700">
+                            {row.completedHours.toFixed(1)}h
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-right tabular-nums">
                           <div className="font-semibold text-slate-900">
                             {row.totalHours.toFixed(1)}h
                             {expected > 0 && (
@@ -1014,11 +993,15 @@ export function StaffWorkStatsView({
               </span>
               {selectedStaffSummary && (
                 <span className="text-xs text-slate-500 tabular-nums">
-                  · {selectedStaffSummary.workedDaysCount} ngày có nhật ký ·{' '}
+                  · Hoàn thành{' '}
+                  <strong className="text-emerald-700">
+                    {selectedStaffSummary.completedHours.toFixed(1)} giờ
+                  </strong>{' '}
+                  / Tổng{' '}
                   <strong className="text-slate-900">
                     {selectedStaffSummary.totalHours.toFixed(1)} giờ
                   </strong>{' '}
-                  trên {selectedStaffSummary.distinctLoggedTasksCount} công việc
+                  trên {selectedStaffSummary.activeTaskCount} công việc
                 </span>
               )}
             </div>
@@ -1130,7 +1113,7 @@ export function StaffWorkStatsView({
                             {taskBreakdown
                               .map(
                                 (tb) =>
-                                  `${tb.task?.code || 'CV'} (${tb.hours.toFixed(1)}h)`
+                                  `${tb.task.code} (${tb.hours.toFixed(1)}h${tb.isCompleted ? ' · HT' : ''})`
                               )
                               .join(' · ')}
                           </div>
@@ -1140,7 +1123,7 @@ export function StaffWorkStatsView({
                               ? 'Ngày nghỉ theo cấu hình'
                               : isFuture
                               ? 'Chưa tới ngày làm việc'
-                              : 'Chưa có nhật ký công việc'}
+                              : 'Không có việc đến hạn / hoàn thành'}
                           </div>
                         )}
                       </div>
@@ -1302,35 +1285,42 @@ export function StaffWorkStatsView({
               </div>
 
               <div className="text-right shrink-0">
-                <div className="text-[11px] text-slate-500">Tổng giờ ngày</div>
+                <div className="text-[11px] text-slate-500">Tổng giờ (Ước lượng)</div>
                 <div className="text-lg font-semibold text-slate-900 tabular-nums">
                   {selectedDayTotalHours.toFixed(1)}
                   <span className="text-xs font-normal text-slate-400">
                     {selectedDayInfo.isWorkingDay ? ' / 8.0h' : 'h'}
                   </span>
                 </div>
+                {selectedDayCompletedHours > 0 && (
+                  <div className="text-[11px] font-medium text-emerald-700 tabular-nums">
+                    Hoàn thành: {selectedDayCompletedHours.toFixed(1)}h
+                  </div>
+                )}
               </div>
             </div>
 
             <div className="p-4 sm:p-5 space-y-5">
-              {/* Part A: Logged Work Hours by Task */}
+              {/* Part A: Task Estimated Hours on Selected Day */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between text-xs font-semibold text-slate-800">
                   <span>
-                    Thời gian đã thực hiện theo từng công việc ({selectedDayTaskAggregates.length})
+                    Thời gian theo công việc đến hạn / hoàn thành ({selectedDayTaskAggregates.length})
                   </span>
                   <span className="text-slate-500 font-normal tabular-nums">
-                    {selectedDayLogs.length} lượt ghi nhận
+                    HT {selectedDayCompletedHours.toFixed(1)}h / {selectedDayTotalHours.toFixed(1)}h
                   </span>
                 </div>
 
                 {selectedDayTaskAggregates.length === 0 ? (
                   <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600 leading-relaxed">
-                    {!selectedDayInfo.isWorkingDay
-                      ? `${formatDisplayDate(selectedDayStr)} là ${selectedDayInfo.label.toLowerCase()} theo cấu hình phòng ban. Nhân sự không ghi nhận giờ làm trong ngày này.`
+                    {selectedDayScheduledTasks.length > 0
+                      ? `Các công việc có lịch trong ngày ${formatDisplayDate(selectedDayStr)} được liệt kê ở mục bên dưới (giờ ước lượng được cộng dồn vào ngày hạn hoàn thành của từng việc để tránh tính trùng).`
+                      : !selectedDayInfo.isWorkingDay
+                      ? `${formatDisplayDate(selectedDayStr)} là ${selectedDayInfo.label.toLowerCase()} theo cấu hình phòng ban.`
                       : selectedDayStr > todayStr
                       ? `Ngày ${formatDisplayDate(selectedDayStr)} chưa tới.`
-                      : `${selectedStaff.fullName} chưa ghi nhận nhật ký làm việc trong ngày ${formatDisplayDate(selectedDayStr)}.`}
+                      : `${selectedStaff.fullName} không có công việc nào đến hạn hoặc hoàn thành trong ngày ${formatDisplayDate(selectedDayStr)}.`}
                   </div>
                 ) : (
                   <div className="space-y-2.5">
@@ -1348,8 +1338,10 @@ export function StaffWorkStatsView({
                             <div className="min-w-0 space-y-0.5">
                               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                                 <span className="font-mono font-semibold text-blue-700">
-                                  {item.task?.code || 'TASK'}
+                                  {item.task.code}
                                 </span>
+                                <span className="text-slate-300" aria-hidden="true">·</span>
+                                <TaskStatusLabel task={item.task} />
                                 <span className="text-slate-300" aria-hidden="true">·</span>
                                 <span className="text-slate-500 truncate">
                                   {item.project
@@ -1357,28 +1349,26 @@ export function StaffWorkStatsView({
                                     : 'Việc thường xuyên'}
                                 </span>
                               </div>
-                              {item.task ? (
-                                <button
-                                  type="button"
-                                  onClick={() => onSelectTask(item.task!)}
-                                  className="text-sm font-medium text-slate-900 hover:text-blue-700 text-left inline-flex items-start gap-1 group"
-                                >
-                                  <span>{item.task.title}</span>
-                                  <ExternalLink className="w-3.5 h-3.5 mt-1 text-slate-400 group-hover:text-blue-700 shrink-0" />
-                                </button>
-                              ) : (
-                                <div className="text-sm font-medium text-slate-900">
-                                  Công việc không còn trong phạm vi hiển thị
-                                </div>
-                              )}
+                              <button
+                                type="button"
+                                onClick={() => onSelectTask(item.task)}
+                                className="text-sm font-medium text-slate-900 hover:text-blue-700 text-left inline-flex items-start gap-1 group"
+                              >
+                                <span>{item.task.title}</span>
+                                <ExternalLink className="w-3.5 h-3.5 mt-1 text-slate-400 group-hover:text-blue-700 shrink-0" />
+                              </button>
                             </div>
 
                             <div className="text-right shrink-0">
-                              <div className="text-sm font-semibold text-blue-800 tabular-nums">
+                              <div
+                                className={`text-sm font-semibold tabular-nums ${
+                                  item.isCompleted ? 'text-emerald-700' : 'text-blue-800'
+                                }`}
+                              >
                                 {item.totalHours.toFixed(1)} giờ
                               </div>
                               <div className="text-[11px] text-slate-500 tabular-nums">
-                                {sharePct}% thời gian ngày
+                                {item.isCompleted ? 'Đã hoàn thành' : 'Ước lượng'} · {sharePct}%
                               </div>
                             </div>
                           </div>
@@ -1386,28 +1376,18 @@ export function StaffWorkStatsView({
                           {/* Share bar */}
                           <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
                             <div
-                              className="h-full bg-blue-700 rounded-full"
+                              className={`h-full rounded-full ${
+                                item.isCompleted ? 'bg-emerald-600' : 'bg-blue-700'
+                              }`}
                               style={{ width: `${sharePct}%` }}
                             />
                           </div>
 
-                          {/* Notes per log entry */}
-                          <div className="space-y-1.5 pt-1">
-                            {item.notes.map((n) => (
-                              <div
-                                key={n.id}
-                                className="text-xs text-slate-600 bg-slate-50 rounded px-2.5 py-1.5 space-y-0.5"
-                              >
-                                <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
-                                  <span>Thời lượng: {n.hours.toFixed(1)}h</span>
-                                  {typeof n.progressPercent === 'number' && (
-                                    <span>Tiến độ báo cáo: {n.progressPercent}%</span>
-                                  )}
-                                </div>
-                                <p className="text-slate-700 leading-relaxed">{n.note}</p>
-                              </div>
-                            ))}
-                          </div>
+                          {(item.task.submissionNote || item.task.reviewNote || item.task.description) && (
+                            <div className="text-xs text-slate-600 bg-slate-50 rounded px-2.5 py-1.5 leading-relaxed line-clamp-2">
+                              {item.task.submissionNote || item.task.reviewNote || item.task.description}
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -1430,9 +1410,8 @@ export function StaffWorkStatsView({
                 ) : (
                   <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden">
                     {selectedDayScheduledTasks.map(({ task: t, interval }) => {
-                      const loggedHoursForTaskOnDay = selectedDayLogs
-                        .filter((w) => w.taskId === t.id)
-                        .reduce((s, w) => s + (Number(w.hours) || 0), 0);
+                      const estHours = roundHours1(Number(t.estimatedHours) || 0);
+                      const isDone = t.status === 'HOAN_THANH';
                       return (
                         <button
                           key={t.id}
@@ -1465,10 +1444,14 @@ export function StaffWorkStatsView({
                             </div>
                           </div>
                           <div className="text-right shrink-0 text-xs tabular-nums">
-                            {loggedHoursForTaskOnDay > 0 ? (
+                            {isDone && estHours > 0 ? (
                               <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
                                 <CheckCircle2 className="w-3.5 h-3.5" />
-                                {loggedHoursForTaskOnDay.toFixed(1)}h
+                                {estHours.toFixed(1)}h
+                              </span>
+                            ) : estHours > 0 ? (
+                              <span className="font-semibold text-slate-700">
+                                {estHours.toFixed(1)}h
                               </span>
                             ) : (
                               <span className="text-slate-400">0.0h</span>

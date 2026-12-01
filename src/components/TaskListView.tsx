@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Search, SlidersHorizontal } from 'lucide-react';
+import { Kanban, ListTodo, Search, SlidersHorizontal } from 'lucide-react';
 import {
   EFFECTIVE_TASK_STATUS_LABELS,
   EffectiveTaskStatus,
@@ -19,6 +19,7 @@ import {
   TaskDateFilterMode,
 } from '../lib/time';
 import { DateRangeFilterBar } from './DateRangeFilterBar';
+import { KanbanBoard } from './KanbanBoard';
 import { PriorityLabel, TaskStatusLabel } from './StatusText';
 
 interface TaskListViewProps {
@@ -30,8 +31,11 @@ interface TaskListViewProps {
   filterGroups?: WorkGroup[];
   hideGroupFilter?: boolean;
   hideAssigneeFilter?: boolean;
+  currentUser?: UserProfile;
+  defaultViewMode?: 'KANBAN' | 'LIST';
   onSelectTask: (task: TaskItem) => void;
   onCreateTask: () => void;
+  onNotify?: (msg: string) => void;
 }
 
 export function TaskListView({
@@ -43,9 +47,16 @@ export function TaskListView({
   filterGroups,
   hideGroupFilter = false,
   hideAssigneeFilter = false,
+  currentUser,
+  defaultViewMode = 'LIST',
   onSelectTask,
   onCreateTask,
+  onNotify,
 }: TaskListViewProps) {
+  const canUseKanban = Boolean(currentUser && onNotify);
+  const [viewMode, setViewMode] = useState<'KANBAN' | 'LIST'>(
+    canUseKanban ? defaultViewMode : 'LIST'
+  );
   const [search, setSearch] = useState('');
   const [projectId, setProjectId] = useState('ALL');
   const [groupId, setGroupId] = useState('ALL');
@@ -250,21 +261,92 @@ export function TaskListView({
               </label>
             </div>
 
-            <span className="text-slate-500 tabular-nums">
-              Hiển thị {filtered.length} / {tasks.length} công việc
-            </span>
+            <div className="flex items-center gap-3">
+              <span className="text-slate-500 tabular-nums">
+                Hiển thị {filtered.length} / {tasks.length} công việc
+              </span>
+              {canUseKanban && (
+                <div className="inline-flex p-0.5 bg-slate-100 rounded-lg gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('KANBAN')}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                      viewMode === 'KANBAN'
+                        ? 'bg-white text-blue-800 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Kanban className="w-3.5 h-3.5" />
+                    Kanban
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('LIST')}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                      viewMode === 'LIST'
+                        ? 'bg-white text-blue-800 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <ListTodo className="w-3.5 h-3.5" />
+                    Danh sách
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
-        <div className="flex items-center justify-between text-xs text-slate-500 tabular-nums md:hidden">
+        <div className="flex items-center justify-between gap-2 text-xs text-slate-500 tabular-nums md:hidden">
           <span>
             Hiển thị <strong className="text-slate-900">{filtered.length}</strong> / {tasks.length} công việc
           </span>
+          {canUseKanban && (
+            <div className="inline-flex p-0.5 bg-slate-100 rounded-lg gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setViewMode('KANBAN')}
+                className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md whitespace-nowrap ${
+                  viewMode === 'KANBAN'
+                    ? 'bg-white text-blue-800 shadow-sm'
+                    : 'text-slate-600'
+                }`}
+              >
+                <Kanban className="w-3.5 h-3.5" />
+                Kanban
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('LIST')}
+                className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md whitespace-nowrap ${
+                  viewMode === 'LIST'
+                    ? 'bg-white text-blue-800 shadow-sm'
+                    : 'text-slate-600'
+                }`}
+              >
+                <ListTodo className="w-3.5 h-3.5" />
+                Danh sách
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* High-density Table */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      {/* Kanban or Table View */}
+      {viewMode === 'KANBAN' && currentUser && onNotify ? (
+        <KanbanBoard
+          tasks={status === 'HUY' ? filtered : filtered.filter((t) => t.status !== 'HUY')}
+          users={users}
+          filterUsers={selectableUsers}
+          projects={projects}
+          currentUser={currentUser}
+          hideFilters
+          includeCancelledColumn={status === 'HUY'}
+          onSelectTask={onSelectTask}
+          onNotify={onNotify}
+        />
+      ) : (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         {filtered.length === 0 ? (
           <div className="py-12 px-6 text-center space-y-3">
             <p className="text-sm text-slate-600">
@@ -403,7 +485,8 @@ export function TaskListView({
             </div>
           </>
         )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

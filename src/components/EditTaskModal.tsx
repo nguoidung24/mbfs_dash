@@ -146,7 +146,7 @@ export function EditTaskModal({
     [users]
   );
 
-  const showSubmitterSelect = Boolean(groupId) || assigneeIds.length > 1;
+  const showSubmitterSelect = assigneeIds.length > 1;
 
   const submitterOptions = useMemo(() => {
     const map = new Map<string, UserProfile>();
@@ -154,14 +154,8 @@ export function EditTaskModal({
       const u = users.find((x) => x.uid === uid && x.isActive);
       if (u) map.set(u.uid, u);
     }
-    if (selectedGroup?.leaderId) {
-      const leader = users.find((x) => x.uid === selectedGroup.leaderId && x.isActive);
-      if (leader && !map.has(leader.uid)) {
-        map.set(leader.uid, leader);
-      }
-    }
     return Array.from(map.values());
-  }, [assigneeIds, selectedGroup, users]);
+  }, [assigneeIds, users]);
 
   const effectiveSubmitterId = useMemo(() => {
     if (!showSubmitterSelect) return '';
@@ -569,7 +563,7 @@ export function EditTaskModal({
                   Người phụ trách nộp kết quả
                 </label>
                 <span className="text-[11px] text-blue-800">
-                  Chỉ người này mới có thể bấm nộp công việc
+                  Thành viên khác nộp cho người này xác nhận; người này nộp cho Người xác nhận
                 </span>
               </div>
               <select
