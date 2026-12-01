@@ -11,7 +11,13 @@ import {
   WorkGroup,
   WorkLog,
 } from '../types/domain';
-import { canReviewTask, getManagedProjects, getUserScopeTier, UserScopeTier } from '../lib/rbac';
+import {
+  canAssignToOthers,
+  canReviewTask,
+  getManagedProjects,
+  getUserScopeTier,
+  UserScopeTier,
+} from '../lib/rbac';
 import {
   doesTaskOverlapUserPeriod,
   filterTasksByDateRange,
@@ -888,7 +894,7 @@ export function DashboardView({
               onClick={onCreateTask}
               className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800"
             >
-              Tạo / Giao việc mới
+              {canAssignToOthers(currentUser, projects) ? 'Tạo / Giao việc mới' : 'Tạo việc mới'}
             </button>
           </div>
         </div>

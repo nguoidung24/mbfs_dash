@@ -21,6 +21,7 @@ import {
 import { DateRangeFilterBar } from './DateRangeFilterBar';
 import { KanbanBoard } from './KanbanBoard';
 import { PriorityLabel, TaskStatusLabel } from './StatusText';
+import { canAssignToOthers } from '../lib/rbac';
 
 interface TaskListViewProps {
   tasks: TaskItem[];
@@ -356,7 +357,7 @@ export function TaskListView({
               onClick={onCreateTask}
               className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800"
             >
-              Tạo / Giao việc mới
+              {canAssignToOthers(currentUser, projects) ? 'Tạo / Giao việc mới' : 'Tạo việc mới'}
             </button>
           </div>
         ) : (

@@ -19,6 +19,7 @@ import {
   updateProjectMember,
 } from '../lib/firestoreService';
 import {
+  canAssignToOthers,
   canCreateProject,
   canEditProject,
   canManageProjectMembers,
@@ -477,7 +478,7 @@ export function ProjectsView({
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
-              Tạo / Giao việc
+              {canAssignToOthers(currentUser, projects) ? 'Tạo / Giao việc' : 'Tạo việc'}
             </button>
           </div>
         </div>

@@ -56,6 +56,7 @@ import {
   restoreCurrentSession,
 } from './lib/firestoreService';
 import {
+  canAssignToOthers,
   canViewAdminSection,
   getScopedGroups,
   getScopedUsers,
@@ -662,8 +663,12 @@ function AppContent() {
               className="inline-flex items-center justify-center gap-1.5 min-h-[38px] sm:min-h-0 px-3 sm:px-3.5 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4" />
-              <span className="sm:hidden">Tạo / Giao</span>
-              <span className="hidden sm:inline">Tạo / Giao việc</span>
+              <span className="sm:hidden">
+                {canAssignToOthers(currentUser, projects) ? 'Tạo / Giao' : 'Tạo việc'}
+              </span>
+              <span className="hidden sm:inline">
+                {canAssignToOthers(currentUser, projects) ? 'Tạo / Giao việc' : 'Tạo việc mới'}
+              </span>
             </button>
 
             <div className="relative">

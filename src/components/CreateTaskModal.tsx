@@ -14,7 +14,7 @@ import {
   isUserInGroup,
 } from '../lib/rbac';
 import { createNewTasks } from '../lib/firestoreService';
-import { formatDisplayDate, getVietnamNowParts } from '../lib/time';
+import { enumerateDateRange, formatDisplayDate, getVietnamNowParts } from '../lib/time';
 
 interface CreateTaskModalProps {
   isOpen: boolean;
@@ -132,6 +132,17 @@ export function CreateTaskModal({
     return submitterOptions[0]?.uid || '';
   }, [showSubmitterSelect, submitterId, submitterOptions, selectedGroup]);
 
+  const multiDayInfo = useMemo(() => {
+    if (!startDate || !dueDate || dueDate <= startDate) {
+      return { dayCount: 1, exceedsLimit: false };
+    }
+    const dates = enumerateDateRange(startDate, dueDate, 92);
+    return {
+      dayCount: dates.length,
+      exceedsLimit: dates.length > 90,
+    };
+  }, [startDate, dueDate]);
+
   if (!isOpen) return null;
 
   const isAssigneeListLocked = Boolean(groupId);
@@ -197,8 +208,9 @@ export function CreateTaskModal({
       return;
     }
 
-    const finalAssignees = mode === 'SELF' ? [currentUser.uid] : assigneeIds;
-    const finalGroupId = mode === 'SELF' ? currentUser.groupId || '' : groupId;
+    const effectiveMode: 'ASSIGN' | 'SELF' = canAssign ? mode : 'SELF';
+    const finalAssignees = effectiveMode === 'SELF' ? [currentUser.uid] : assigneeIds;
+    const finalGroupId = effectiveMode === 'SELF' ? currentUser.groupId || '' : groupId;
     if (finalAssignees.length === 0) {
       setError('Vui lòng chọn ít nhất một người thực hiện.');
       return;
@@ -230,6 +242,12 @@ export function CreateTaskModal({
       setError('Hạn hoàn thành không được nhỏ hơn ngày bắt đầu.');
       return;
     }
+    if (multiDayInfo.exceedsLimit) {
+      setError(
+        'Khoảng thời gian tạo việc nhiều ngày tối đa 90 ngày mỗi lần. Vui lòng thu gọn khoảng ngày.'
+      );
+      return;
+    }
 
     setSaving(true);
     try {
@@ -242,9 +260,8 @@ export function CreateTaskModal({
           assigneeIds: finalAssignees,
           submitterId: showSubmitterSelect ? effectiveSubmitterId : '',
           reviewerId:
-            mode === 'SELF'
-              ? currentUser.managerId || currentUser.uid
-              : reviewerId || currentUser.uid,
+            reviewerId ||
+            (mode === 'SELF' ? currentUser.managerId || currentUser.uid : currentUser.uid),
           priority,
           startDate,
           dueDate,
@@ -273,10 +290,12 @@ export function CreateTaskModal({
         <div className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-slate-200">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Tạo / Giao việc mới
+              {canAssign ? 'Tạo / Giao việc mới' : 'Tạo việc mới'}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Khởi tạo công việc mới để giao cho nhân sự phụ trách hoặc tự tạo việc cá nhân
+              {canAssign
+                ? 'Khởi tạo công việc mới để giao cho nhân sự phụ trách hoặc tự tạo việc cá nhân'
+                : 'Khởi tạo công việc mới cho bản thân'}
             </p>
           </div>
           <button
@@ -290,8 +309,8 @@ export function CreateTaskModal({
         </div>
 
         <form onSubmit={handleSubmit} className="overflow-y-auto px-4 sm:px-6 py-5 space-y-5">
-          <div className="inline-flex p-1 bg-slate-100 rounded-lg gap-1">
-            {canAssign && (
+          {canAssign && (
+            <div className="inline-flex p-1 bg-slate-100 rounded-lg gap-1">
               <button
                 type="button"
                 onClick={() => {
@@ -312,25 +331,25 @@ export function CreateTaskModal({
                 <UserPlus className="w-3.5 h-3.5" />
                 Giao việc
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                setMode('SELF');
-                setAssigneeIds([currentUser.uid]);
-                setReviewerId(currentUser.managerId || currentUser.uid);
-                setGroupId(currentUser.groupId || '');
-              }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                mode === 'SELF'
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <PlusCircle className="w-3.5 h-3.5" />
-              Tự tạo cho tôi
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('SELF');
+                  setAssigneeIds([currentUser.uid]);
+                  setReviewerId(currentUser.managerId || currentUser.uid);
+                  setGroupId(currentUser.groupId || '');
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  mode === 'SELF'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <PlusCircle className="w-3.5 h-3.5" />
+                Tự tạo cho tôi
+              </button>
+            </div>
+          )}
 
           {error && (
             <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
@@ -457,10 +476,11 @@ export function CreateTaskModal({
             <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600">
               Người thực hiện: <strong className="text-slate-900">{currentUser.fullName}</strong>
               <span className="mx-2 text-slate-300">·</span>
-              Người xác nhận mặc định:{' '}
+              Người xác nhận:{' '}
               <strong className="text-slate-900">
-                {users.find((u) => u.uid === (currentUser.managerId || currentUser.uid))?.fullName ||
-                  currentUser.fullName}
+                {users.find(
+                  (u) => u.uid === (reviewerId || currentUser.managerId || currentUser.uid)
+                )?.fullName || currentUser.fullName}
               </strong>
             </div>
           )}
@@ -503,8 +523,7 @@ export function CreateTaskModal({
               <select
                 value={reviewerId}
                 onChange={(e) => setReviewerId(e.target.value)}
-                disabled={mode === 'SELF'}
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg disabled:bg-slate-100 focus:outline-none focus:border-blue-700"
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-700"
               >
                 {potentialReviewers.map((u) => (
                   <option key={u.uid} value={u.uid}>
@@ -579,6 +598,36 @@ export function CreateTaskModal({
                 ? 'Chế độ "Đồng ý cho tạo việc trong quá khứ" đang được bật — cho phép chọn ngày trước hôm nay.'
                 : `Chỉ được chọn từ hôm nay (${formatDisplayDate(today)}) trở đi. Khi sang ngày mới sẽ không tạo được việc cho ngày hôm trước trừ khi Trưởng phòng hoặc Quản trị hệ thống bật "Đồng ý cho tạo việc trong quá khứ" trong Cấu hình & Lịch làm việc.`}
             </p>
+            {multiDayInfo.dayCount > 1 && (
+              <div
+                className={`p-3 rounded-lg border text-xs leading-relaxed ${
+                  multiDayInfo.exceedsLimit
+                    ? 'bg-red-50 border-red-200 text-red-700'
+                    : 'bg-blue-50/70 border-blue-200 text-blue-900'
+                }`}
+              >
+                {multiDayInfo.exceedsLimit ? (
+                  'Khoảng ngày vượt quá giới hạn tối đa 90 ngày mỗi lần tạo. Vui lòng chọn khoảng thời gian ngắn hơn.'
+                ) : (
+                  <>
+                    Khoảng thời gian kéo dài{' '}
+                    <strong className="tabular-nums">{multiDayInfo.dayCount} ngày</strong> (
+                    {formatDisplayDate(startDate)} – {formatDisplayDate(dueDate)}): hệ thống sẽ tạo{' '}
+                    <strong className="tabular-nums">
+                      {multiDayInfo.dayCount *
+                        Math.max(1, mode === 'SELF' ? 1 : assigneeIds.length)}{' '}
+                      công việc độc lập
+                    </strong>{' '}
+                    (mỗi ngày 1 công việc riêng với{' '}
+                    <strong className="tabular-nums">{Number(estimatedHours) || 0} giờ</strong>
+                    {mode === 'ASSIGN' && assigneeIds.length > 1
+                      ? ` cho mỗi người trong ${assigneeIds.length} nhân sự`
+                      : ''}
+                    ).
+                  </>
+                )}
+              </div>
+            )}
           </div>
 
           <div>
@@ -605,11 +654,17 @@ export function CreateTaskModal({
             </button>
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || multiDayInfo.exceedsLimit}
               className="px-4 py-2 text-sm font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap"
             >
               {saving
                 ? 'Đang tạo...'
+                : multiDayInfo.dayCount > 1 && !multiDayInfo.exceedsLimit
+                ? mode === 'SELF'
+                  ? `Tạo ${multiDayInfo.dayCount} việc (${multiDayInfo.dayCount} ngày)`
+                  : `Giao ${
+                      multiDayInfo.dayCount * Math.max(1, assigneeIds.length)
+                    } việc (${multiDayInfo.dayCount} ngày)`
                 : mode === 'SELF'
                 ? 'Tạo việc của tôi'
                 : assigneeIds.length > 1

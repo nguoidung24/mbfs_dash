@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { CheckCheck, Clock, Send, ShieldAlert } from 'lucide-react';
 import { Project, TaskItem, UserProfile, WorkGroup } from '../types/domain';
 import { batchApproveTasks } from '../lib/firestoreService';
-import { canApproveTask, canReviewTask } from '../lib/rbac';
+import { canApproveTask, canAssignToOthers, canReviewTask } from '../lib/rbac';
 import {
   filterTasksByDateRange,
   formatDisplayDate,
@@ -275,7 +275,7 @@ export function MyWorkspaceView({
               onClick={onCreateTask}
               className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800"
             >
-              Tạo / Giao việc mới
+              {canAssignToOthers(currentUser, projects) ? 'Tạo / Giao việc mới' : 'Tạo việc mới'}
             </button>
           </div>
         ) : (

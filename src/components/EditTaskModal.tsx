@@ -205,6 +205,7 @@ export function EditTaskModal({
 
   function handleProjectChange(nextProjectId: string) {
     setProjectId(nextProjectId);
+    if (!canChangeAssignees) return;
     const nextProject = nextProjectId ? projects.find((p) => p.id === nextProjectId) || null : null;
     const nextAssignable = getAssignableUsers(
       currentUser,
@@ -367,7 +368,9 @@ export function EditTaskModal({
               Chỉnh sửa công việc {task.code}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Cập nhật nội dung, giao thêm người, đổi sang người khác hoặc hủy công việc hiện tại
+              {canAssign
+                ? 'Cập nhật nội dung, giao thêm người, đổi sang người khác hoặc hủy công việc hiện tại'
+                : 'Cập nhật nội dung hoặc hủy công việc hiện tại'}
             </p>
           </div>
           <button

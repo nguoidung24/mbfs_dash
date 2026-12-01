@@ -238,8 +238,11 @@ export function getAssignableUsers(
   return activeUsers;
 }
 
-export function canAssignToOthers(actor: UserProfile | null | undefined, _projects: Project[]): boolean {
-  return Boolean(actor && actor.isActive);
+export function canAssignToOthers(
+  actor: UserProfile | null | undefined,
+  _projects: Project[] = []
+): boolean {
+  return isLeadershipUser(actor);
 }
 
 export function isTaskDesignatedReviewer(
