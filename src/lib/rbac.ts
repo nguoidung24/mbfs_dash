@@ -7,6 +7,7 @@ import {
   WorkGroup,
   WorkLog,
 } from '../types/domain';
+import { auth, DAMA2_SUPER_ADMIN_EMAIL } from './firebase';
 
 export type UserScopeTier =
   | 'SYSTEM_ADMIN'
@@ -21,6 +22,12 @@ export function hasRole(user: UserProfile | null | undefined, role: RoleCode): b
 
 export function isAdminUser(user: UserProfile | null | undefined): boolean {
   return hasRole(user, 'ADMIN');
+}
+
+export function isRootGmailAdmin(user: UserProfile | null | undefined): boolean {
+  if (!isAdminUser(user)) return false;
+  const authEmail = (auth.currentUser?.email || '').trim().toLowerCase();
+  return authEmail === DAMA2_SUPER_ADMIN_EMAIL;
 }
 
 export function isLeadershipUser(user: UserProfile | null | undefined): boolean {

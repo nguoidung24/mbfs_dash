@@ -67,7 +67,7 @@ import {
   normalizeUsername,
   runBatchOps,
 } from './firestoreService';
-import { isAdminUser } from './rbac';
+import { isRootGmailAdmin } from './rbac';
 import { dateStrToNum, DEFAULT_WORKING_WEEKDAYS, getVietnamNowParts } from './time';
 
 const MAX_EXCEL_FILE_BYTES = 15 * 1024 * 1024;
@@ -157,8 +157,10 @@ function scopeIdForSpace(raw: string, fallbackPrefix: string, spaceId: string): 
 }
 
 export async function exportDatabaseToExcel(actor: UserProfile): Promise<void> {
-  if (!isAdminUser(actor)) {
-    throw new Error('Chỉ Quản trị hệ thống mới có quyền sao lưu dữ liệu.');
+  if (!isRootGmailAdmin(actor)) {
+    throw new Error(
+      'Chỉ tài khoản Quản trị hệ thống gốc (đăng nhập bằng Gmail) mới có quyền sao lưu dữ liệu.'
+    );
   }
   const spaceId = getActiveSpaceId();
   const cfgId = getSystemConfigDocId();
@@ -553,8 +555,10 @@ export async function importDatabaseFromExcel(
   file: File,
   actor: UserProfile
 ): Promise<ImportSummary> {
-  if (!isAdminUser(actor)) {
-    throw new Error('Chỉ Quản trị hệ thống mới có quyền khôi phục / import dữ liệu.');
+  if (!isRootGmailAdmin(actor)) {
+    throw new Error(
+      'Chỉ tài khoản Quản trị hệ thống gốc (đăng nhập bằng Gmail) mới có quyền khôi phục / import dữ liệu.'
+    );
   }
   if (file.size > MAX_EXCEL_FILE_BYTES) {
     throw new Error('File Excel vượt quá giới hạn dung lượng an toàn (tối đa 15MB).');

@@ -108,14 +108,7 @@ export function AdminView({
 }: AdminViewProps) {
   const [tab, setTab] = useState<'USERS' | 'GROUPS' | 'CONFIG' | 'DATA' | 'AUDIT'>('USERS');
   const isAdmin = canManageUsers(currentUser);
-  const isSystemAdmin = isAdminUser(currentUser);
   const canEditGroups = canManageGroups(currentUser);
-
-  useEffect(() => {
-    if (!isSystemAdmin && (tab === 'DATA' || tab === 'AUDIT')) {
-      setTab('USERS');
-    }
-  }, [isSystemAdmin, tab]);
 
   // User modal
   const [userModalOpen, setUserModalOpen] = useState(false);
@@ -232,6 +225,13 @@ export function AdminView({
 
   const isDbAdminUnlocked =
     Boolean(dbAuthUser) && dbAuthUser?.email === DAMA2_SUPER_ADMIN_EMAIL;
+  const isRootSystemAdmin = isAdminUser(currentUser) && isDbAdminUnlocked;
+
+  useEffect(() => {
+    if (!isRootSystemAdmin && (tab === 'DATA' || tab === 'AUDIT')) {
+      setTab('USERS');
+    }
+  }, [isRootSystemAdmin, tab]);
 
   const [dedupingUsername, setDedupingUsername] = useState<string | null>(null);
   const [dedupeError, setDedupeError] = useState('');
@@ -878,7 +878,7 @@ export function AdminView({
             <Settings className="w-3.5 h-3.5" />
             {canConfigureWorkCalendar(currentUser) ? 'Cấu hình & Lịch làm việc' : 'Cấu hình hệ thống'}
           </button>
-          {isSystemAdmin && (
+          {isRootSystemAdmin && (
             <button
               type="button"
               onClick={() => setTab('DATA')}
@@ -890,7 +890,7 @@ export function AdminView({
               Sao lưu & Dữ liệu
             </button>
           )}
-          {isSystemAdmin && (
+          {isRootSystemAdmin && (
             <button
               type="button"
               onClick={() => setTab('AUDIT')}
@@ -1416,7 +1416,7 @@ export function AdminView({
         </div>
       )}
 
-      {tab === 'DATA' && isSystemAdmin && (
+      {tab === 'DATA' && isRootSystemAdmin && (
         <div className="space-y-4">
           {dataError && (
             <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
@@ -1724,7 +1724,7 @@ export function AdminView({
         </div>
       )}
 
-      {tab === 'AUDIT' && isSystemAdmin && (
+      {tab === 'AUDIT' && isRootSystemAdmin && (
         <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
           {auditLogs.length === 0 ? (
             <div className="py-10 px-6 text-center text-sm text-slate-500">
